@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
-"""Backtests on three past seasons that were never used to build the model.
+"""Backtests on six past seasons, 2020-21 to 2025-26.
 
-  python3 fpl_backtest.py holdout      projection accuracy, 2023-24 to 2025-26
-  python3 fpl_backtest.py transfers 60 full-season transfer rules, 60 starting squads a season
-  python3 fpl_backtest.py captains     captain rules
+  python3 fpl_backtest.py accuracy       projection error: old model, new signals, rejected ideas
+  python3 fpl_backtest.py transfers 30   captain rules, then full-season transfer rules
 
-Needs numpy and pandas. Data: github.com/vaastav/Fantasy-Premier-League, downloaded once.
-p1.1 is the live model without FPL's own projection and injury news, which these files
-do not record as they stood. p1.2 counts minutes per fixture; it did not reduce error,
-so it was not adopted live. 2022-23 is excluded: its xG starts mid-season.
-Fixture lists are final ones, so postponements are known slightly early.
+Needs numpy and pandas; downloads github.com/vaastav/Fantasy-Premier-League once.
+Every gameweek is predicted from earlier gameweeks only. Limits: injury news and FPL's
+own projections are not in these files; fixture lists are final; 2020-21 to 2022-23 use
+goals and assists (DERIVED) because xG is missing or partial. "current" = v1.2 features,
+"ridge+ret+crowd" = v1.3.
 """
 import json, pathlib, subprocess, sys
-from multiprocessing import Pool
-import pandas as pd, numpy as np
 from collections import defaultdict
+from multiprocessing import Pool
+import numpy as np, pandas as pd
 REPO='https://github.com/vaastav/Fantasy-Premier-League'
 CACHE_DIR=pathlib.Path('.backtest');CACHE_DIR.mkdir(exist_ok=True)
 def fetch(s,f):
@@ -28,12 +27,7 @@ def fetch(s,f):
         p.write_bytes(x)
     return p
 POS={'GK':1,'GKP':1,'DEF':2,'MID':3,'FWD':4}
-def season(s):
-    d=pd.read_csv(fetch(s,'gws/merged_gw.csv'),on_bad_lines='skip',low_memory=False);d=d[d.position.isin(POS)].copy();d['pos']=d.position.map(POS)
-    d=d.drop_duplicates(['element','fixture'])
-    for c in('minutes','total_points','expected_goal_involvements','expected_goals','starts','value','yellow_cards'):d[c]=pd.to_numeric(d[c],errors='coerce')
-    t=pd.read_csv(fetch(s,'teams.csv'));nm=dict(zip(t.name,t.id));d['tid']=d.team.map(nm);return d
-class Data:
+class BaseData:
     def __init__(z,s):
         d=season(s);z.s=s;z.N=int(d.GW.max());ids=sorted(d.element.unique());ix={e:i for i,e in enumerate(ids)};n=len(ids);d['i']=d.element.map(ix);G=z.N+1
         z.name=d.groupby('i').name.last().to_dict()
@@ -83,27 +77,64 @@ def fit(tr,h,v):
         if v!='1.1':p=np.where(r['nf'].sum(1)==0,0,p)
         return p,em
     return pred
+
+def season(s):
+    d=pd.read_csv(fetch(s,'gws/merged_gw.csv'),on_bad_lines='skip',low_memory=False);d=d[d.position.isin(POS)].copy();d['pos']=d.position.map(POS);d=d.drop_duplicates(['element','fixture']).copy();d['GW']=pd.to_numeric(d.GW)
+    d['derived']=0
+    if s in('2020-21','2021-22','2022-23'):
+        d['expected_goals']=d.goals_scored;d['expected_goal_involvements']=d.goals_scored+d.assists;d['starts']=(d.minutes>=60).astype(int);d['derived']=1
+    for c in('minutes','total_points','expected_goal_involvements','expected_goals','starts','value','selected','transfers_in','transfers_out'):d[c]=pd.to_numeric(d[c],errors='coerce')
+    t=pd.read_csv(fetch(s,'teams.csv'));d['tid']=d.team.map(dict(zip(t.name,t.id)));return d
+class Data(BaseData):
+    def __init__(z,s):
+        super().__init__(s);d=season(s);ix={e:i for i,e in enumerate(sorted(d.element.unique()))};d['i']=d.element.map(ix);n=len(ix);G=z.N+1
+        f=lambda c:d.pivot_table(index='i',columns='GW',values=c,aggfunc='first').reindex(index=range(n),columns=range(G)).ffill(axis=1).fillna(0).values
+        sel=f('selected');tot=sel.sum(0)/15;tot[tot==0]=1;z.own=sel/tot;z.net=(f('transfers_in')-f('transfers_out'))/np.maximum(sel,1e4)
+def extra(D,r,g,k):
+    """k: set of feature groups"""
+    ok=r['ok'];M=D.M[ok][:,1:g];S=D.ST[ok][:,1:g];app=(M>0);na=np.maximum(app.sum(1),1);o=[]
+    st=S>0
+    if 'ret' in k:
+        z=np.zeros(len(ok))
+        for c in range(1,min(7,g)):z+=(M[:,-c]==0)*(z==c-1)
+        o+=[(S.sum(1)/na),M.sum(1)/na/90,z/5,((M[:,-1]>0)&((M[:,-6:-1]==0).sum(1)>=3)).astype(float)]
+        # level before a recent absence: start share over the last 8 appearances
+        lv=np.array([st[i][app[i]][-8:].mean() if app[i].any() else 0 for i in range(len(ok))]);o.append(lv)
+    if 'crowd' in k:o+=[np.log(D.own[ok,g]+1e-4),np.clip(D.net[ok,g],-1,2)]
+    return np.column_stack(o) if o else np.zeros((len(ok),0))
+def logit(X,y,pen=20.,it=12):
+    mu,sd=X.mean(0),X.std(0);sd[sd==0]=1;mu[0],sd[0]=0,1;Z=(X-mu)/sd;w=np.zeros(Z.shape[1]);P=np.eye(len(w))*pen;P[0,0]=0
+    for _ in range(it):
+        p=1/(1+np.exp(-np.clip(Z@w,-20,20)));W=p*(1-p)+1e-6;w=w-np.linalg.solve((Z.T*W)@Z+P,Z.T@(p-y)+P@w)
+    return lambda A:1/(1+np.exp(-np.clip((A-mu)/sd@w,-20,20)))
+def prepare(D,g,h,k):
+    r=build(D,g,h);r['ex']=extra(D,r,g,k);ok=r['ok'];M,S=D.M[ok][:,1:g],D.ST[ok][:,1:g];s=(S>0);ns=s.sum(1);sub=(M>0)&~s;nb=sub.sum(1)
+    r['ms']=((M*s).sum(1)+82*4)/(ns+4);r['mb']=((M*sub).sum(1)+20*4)/(nb+4);r['xm2']=np.hstack([r['xm'],r['ex']]);app=(M>0)
+    last=M[:,-2:].sum(1)>0;gap=np.array([any((M[i,j:j+3]==0).all() and S[i,:j].sum()>=3 for j in range(max(0,g-8),g-3)) for i in range(len(ok))]);r['returning']=last&gap
+    if g+h-1<=D.N:
+        q=slice(g,g+h);r['ys']=(D.ST[ok][:,q]>0).mean(1);r['yb']=((D.M[ok][:,q]>0)&(D.ST[ok][:,q]==0)).mean(1)
+    return r
+def fitm(tr,h,two,crowd):
+    if two:
+        a=logit(tr['xm2'],tr['ys']);b=logit(tr['xm2'],tr['yb']);em=lambda r:np.clip(a(r['xm2'])*r['ms']+b(r['xm2'])*r['mb'],0,90)
+    else:
+        f=ridge(tr['xm2'],tr['ym']);em=lambda r:np.clip(f(r['xm2']),0,90)
+    X=lambda r:np.hstack([points(r,em(r),h,'1.1')]+([r['ex'][:,-2:]] if crowd else []));p=ridge(X(tr),tr['y']);return lambda r:(p(X(r)),em(r))
+VAR={'current':((),0,0),'start/sub minutes':((),1,0),'+returning':(('ret',),0,0),'start/sub+returning':(('ret',),1,0),'+crowd':(('crowd',),0,1),'all three':(('ret','crowd'),1,1),'ridge+ret+crowd':(('ret','crowd'),0,1)}
+def walk(s,h,var,step=1):
+    D=Data(s);k,two,cr=VAR[var];W={g:prepare(D,g,h,k) for g in range(7,D.N+2-h) if any(D.g[g,t] for t in range(1,21))};T=[]
+    for g in W:
+        tr=[W[q] for q in W if q+h<=g]
+        if len(tr)<2:continue
+        r=dict(W[g]);r['p'],r['em']=fitm(cat(tr),h,two,cr)(r);T.append(r)
+    return cat(T)
+
 FO=[(d,m,10-d-m) for d in(3,4,5) for m in(2,3,4,5) if 1<=10-d-m<=3]
 SL=np.array([1]*2+[2]*5+[3]*5+[4]*3)
 def value(V,bench=.1):
     """V: (...,15) projections in slot order -> best XI + captain + 10% of bench"""
     g=V[...,:2].max(-1);d=-np.sort(-V[...,2:7],-1);m=-np.sort(-V[...,7:12],-1);f=-np.sort(-V[...,12:],-1);cd,cm,cf=d.cumsum(-1),m.cumsum(-1),f.cumsum(-1)
     b=g+np.max(np.stack([cd[...,a-1]+cm[...,c-1]+cf[...,e-1] for a,c,e in FO]),0);return b*(1-bench)+V.sum(-1)*bench+V.max(-1)
-def prep(s):
-    D=Data(s);n=len(D.pos);out={}
-    W={h:{g:build(D,g,h) for g in range(7,D.N+2-h) if any(D.g[g,t] for t in range(1,21))} for h in(1,4)}
-    for g in range(10,D.N+1):
-        h4=min(4,D.N-g+1);p={}
-        r1=build(D,g,1);tr=cat([W[1][q] for q in W[1] if q+1<=g]);a=np.zeros(n);a[r1['ok']]=fit(tr,1,'1.2')(r1)[0]
-        V=np.zeros((n,4));V[:,0]=np.maximum(a,0)
-        tr4=[W[4][q] for q in W[4] if q+4<=g]
-        if g+3<=D.N and len(tr4)>=1:
-            r4=build(D,g,4);b=np.zeros(n);b[r4['ok']]=fit(cat(tr4),4,'1.2')(r4)[0];rest=np.maximum(b-a,0);e=np.zeros((n,3));e[r4['ok']]=r4['ease'][:,1:];t=e.sum(1,keepdims=True);V[:,1:]=rest[:,None]*np.divide(e,t,out=np.zeros_like(e),where=t>0)
-        else:
-            for k in range(1,h4):
-                tm=D.team[:,g];V[:,k]=V[:,0]*np.array([len(D.g[g+k,int(x)]) if x==x else 0 for x in tm])
-        out[g]=V
-    return D,out
 def start(D,V,g,rng,budget=1000):
     """a plausible starting squad: greedy on noisy projections within budget and club limits"""
     c=D.val[:,g];lst=D.listed[:,g];u=V[g].sum(1)+rng.normal(0,3,len(c));u[~lst]=-99;lam=.0
@@ -153,81 +184,87 @@ def moves(D,V,g,sq,buy,bank,two):
             P=np.repeat(sq[None],len(a),0);P[np.arange(len(a)),J[a]]=I[a];P[np.arange(len(a)),J[b]]=I[b];e=ev(P,cost[a]+cost[b])
             if e:r.append(mk(e[0],np.array([J[a[e[1]]],J[b[e[1]]]]),np.array([I[a[e[1]]],I[b[e[1]]]])))
     return r
-# policy: (two allowed, min gain 1st, min gain per extra free one, extra margin on top of 4 for a hit or None)
-POL={'do nothing':None,'buy the player in form':'form','existing rules (2.5, hit 7)':(True,2.5,2.5,3.),'one transfer, any gain':(False,.01,0,None),'one transfer, gain 1+':(False,1.,0,None),'one transfer, gain 2.5+':(False,2.5,0,None),
- 'two transfers, 1+ each':(True,1.,1.,None),'two transfers, 2.5+ each':(True,2.5,2.5,None),'two, 1+ each, hits if 4+':(True,1.,1.,0.),'two, 1+ each, hits if 7+':(True,1.,1.,3.),'one transfer, gain 4+':(False,4.,0,None)}
-def season_run(a):
-    s,seed=a;D,V=CACHE[s];rng=np.random.default_rng(seed);sq0,b0=start(D,V,10,rng);out={}
-    for nm,p in POL.items():
-        sq,buy,bank,ft=sq0.copy(),D.val[sq0,10].copy(),b0,1;tot=0;ntr=0;hit=0;w=[]
-        for g in range(10,D.N+1):
-            if not any(D.g[g,t] for t in range(1,21)):w.append(0);continue
-            use=0
-            if p=='form':
-                F=D.P[:,max(1,g-5):g].sum(1).astype(float);U={g:np.repeat(F[:,None]/5,4,1)};m=moves(D,U,g,sq,buy,bank,False)
-                if len(m)>1 and m[1][0]>1:_,sq,buy,bank=m[1];use=1
-            elif p and g>10:
-                two,t1,t2,hm=p;m=moves(D,V,g,sq,buy,bank,two);best=(0,0)
-                for k in range(1,len(m)):
-                    paid=max(0,k-ft)
-                    if paid and hm is None:continue
-                    need=t1+(k-1)*t2
-                    if paid:need+=paid*(4+hm)-(t2 if k>1 else t1)*paid
-                    if m[k][0]>=need and m[k][0]-need>=best[1]-1e-9:best=(k,m[k][0]-need)
-                k=best[0]
-                if k:_,sq,buy,bank=m[k];use=k;h_=4*max(0,k-ft);tot-=h_;hit+=h_
-            x=play(D,V,g,sq);tot+=x;w.append(x);ntr+=use;ft=min(5,max(0,ft-use)+1)
-        out[nm]=(tot,ntr,hit)
-    return s,seed,out
-def transfers(n):
-    global CACHE
-    with Pool(3) as P:CACHE=dict(zip(SE,P.map(prep,SE)))
-    with Pool() as P:R=P.map(season_run,[(s,k) for s in SE for k in range(n)],chunksize=1)
-    json.dump([(s,k,{a:list(map(float,b)) for a,b in o.items()}) for s,k,o in R],open(CACHE_DIR/'transfers.json','w'))
-    print('points GW10-38, mean by season; per-GW gain over nothing; wins; transfers; hit pts')
-    for nm in POL:
-        d=np.array([o[nm][0]-o['do nothing'][0] for _,_,o in R]);b={s:round(np.mean([o[nm][0] for q,_,o in R if q==s])) for s in SE}
-        print(f'{nm:30}',b,f"gain/GW {d.mean()/29:+.2f} (by season",[round(np.mean([o[nm][0]-o['do nothing'][0] for q,_,o in R if q==s])/29,2) for s in SE],f") wins {np.mean(d>0):.0%} transfers {np.mean([o[nm][1] for _,_,o in R]):.0f} hits {np.mean([o[nm][2] for _,_,o in R]):.0f}")
 
-SE=['2023-24','2024-25','2025-26']
-def holdout():
-    sc=lambda p,y:(abs(p-y).mean(),((p-y)**2).mean()**.5,(p-y).mean(),np.corrcoef(p,y)[0,1])
-    tot={}
-    for s in('2023-24','2024-25','2025-26'):
-        D=Data(s);print('\n',s,'GWs',D.N,'players',len(D.pos),'DGW team-weeks',sum(len(x)>1 for x in D.g.values()),'blank',20*D.N-len(D.g))
-        for h in(1,4):
-            W={g:build(D,g,h) for g in range(7,D.N+2-h) if any(D.g[g,t] for t in range(1,21))};T=[]
-            for g in W:
-                tr=[W[q] for q in W if q+h<=g]
-                if len(tr)<2:continue
-                tr=cat(tr);r=dict(W[g])
-                for v in('1.1','1.2'):r['p'+v],r['em'+v]=fit(tr,h,v)(r)
-                T.append(r)
-            T=cat(T);odd=(T['nf']!=1).any(1);first=min(T['g']);nov=(T['g']-first)%h==0
-            for lab,w in(('all',np.ones(len(odd),bool)),('normal GWs',~odd),('blank/double',odd),('non-overlapping',nov)):
-                if w.sum()<30 or(h==1 and lab.startswith('non')):continue
-                L=[]
-                for k in('season','form','base','p1.1','p1.2'):
-                    a=sc(T[k][w],T['y'][w]);L.append(f'{k} {a[1]:.2f}/{a[2]:+.2f}/{a[3]:.2f}');tot.setdefault((h,lab,k),[]).append((w.sum(),*a))
-                print(f' h{h} {lab:15} n={w.sum():5}',' | '.join(L))
-            if h==4:
-                print('   by pos RMSE',{k:[round(sc(T[c][T['pos']==k],T['y'][T['pos']==k])[1],2) for c in('season','base','p1.1','p1.2')] for k in(1,2,3,4)},'mins MAE 1.1',round(abs(T['em1.1']-T['ym']).mean(),1),'1.2/fixture',round(abs(T['em1.2']-T['ymf']).mean(),1))
-    print('\nPOOLED  MAE RMSE bias corr (row-weighted)')
-    for k,v in tot.items():
-        a=np.array(v);print(k,int(a[:,0].sum()),np.round([np.average(a[:,1],weights=a[:,0]),np.average(a[:,2]**2,weights=a[:,0])**.5,np.average(a[:,3],weights=a[:,0]),np.average(a[:,4],weights=a[:,0])],3))
-def captains():
-    T={}
-    for s in SE:
-        D,V=prep(s);hl=[i for i,n in D.name.items() if 'Haaland' in str(n)]
+SE=['2020-21','2021-22','2022-23','2023-24','2024-25','2025-26']
+def job(a):
+    s,h,v=a;T=walk(s,h,v);e=T['p']-T['y'];m=T['em']-T['ym'];R=T['returning']
+    return s,h,v,len(e),(e**2).mean(),np.corrcoef(T['p'],T['y'])[0,1],abs(m).mean(),m.mean(),(e[R]**2).mean(),e[R].mean(),abs(m[R]).mean(),m[R].mean(),R.sum(),((T['season']-T['y'])**2).mean()
+def accuracy():
+    with Pool(2) as P:O=P.map(job,[(s,h,v) for h in(1,4) for v in VAR for s in SE],chunksize=1)
+    for h in(1,4):
+        print('h',h,'RMSE per season',SE,'| corr | mins MAE | returning: n RMSE bias minsMAE minsBias')
+        for v in VAR:
+            z=[o for o in O if o[1]==h and o[2]==v];n=np.array([o[3] for o in z]);nr=np.array([o[12] for o in z]);w=lambda j,q=n:np.average([o[j] for o in z],weights=q)
+            print(f'{v:20}',[round(o[4]**.5,3) for o in z],'all',round(w(4)**.5,3),'|',round(w(5),3),'|',round(w(6),1),'|',nr.sum(),round(w(8,nr)**.5,2),round(w(9,nr),2),round(w(10,nr),1),round(w(11,nr),1))
+        print('season average       all',round(np.average([o[13] for o in z],weights=n)**.5,3))
+
+def prep2(a):
+    s,var=a;D=Data(s);n=len(D.pos);out={};k,two,cr=VAR[var];W={h:{g:prepare(D,g,h,k) for g in range(7,D.N+2-h) if any(D.g[g,t] for t in range(1,21))} for h in(1,4)}
+    for g in range(10,D.N+1):
+        if not any(D.g[g,t] for t in range(1,21)):continue
+        a_=np.zeros(n);r1=prepare(D,g,1,k);tr=[W[1][q] for q in W[1] if q+1<=g];a_[r1['ok']]=fitm(cat(tr),1,two,cr)(r1)[0];V=np.zeros((n,4));V[:,0]=np.maximum(a_,0);tr4=[W[4][q] for q in W[4] if q+4<=g]
+        if g+3<=D.N and tr4:
+            r4=prepare(D,g,4,k);b=np.zeros(n);b[r4['ok']]=fitm(cat(tr4),4,two,cr)(r4)[0];rest=np.maximum(b-a_,0);e=np.zeros((n,3));e[r4['ok']]=r4['ease'][:,1:];t=e.sum(1,keepdims=True);V[:,1:]=rest[:,None]*np.divide(e,t,out=np.zeros_like(e),where=t>0)
+        else:
+            for j in range(1,min(4,D.N-g+1)):V[:,j]=V[:,0]*np.array([len(D.g[g+j,int(x)]) if x==x else 0 for x in D.team[:,g]])
+        out[g]=V
+    return (s,var),(D,out)
+def rank4(x):return np.repeat(np.asarray(x,float)[:,None],4,1)
+POL={'do nothing':None,'buy form (last 5)':('form',False,1.),'buy season average':('avg',False,.5),'buy what the crowd buys':('crowd',False,.01),
+ 'old model, 1 transfer 1+':('current',False,1.),'old model, up to 2, 2.5+':('current',True,2.5),'new model, 1 transfer 1+':('ridge+ret+crowd',False,1.),'new model, up to 2, 1+':('ridge+ret+crowd',True,1.),'new model, up to 2, 2.5+':('ridge+ret+crowd',True,2.5),'new model, up to 2, 4+':('ridge+ret+crowd',True,4.),
+ 'new model, up to 2, 2.5+, hits 7+':('ridge+ret+crowd',True,2.5,3.),'new model 1+, form half-weight':('mix',True,1.)}
+def run(a):
+    s,seed=a;D,V0=C[s,'current'];V1=C[s,'ridge+ret+crowd'][1];rng=np.random.default_rng(seed);sq0,b0=start(D,V0,10,rng);o={}
+    for nm,p in POL.items():
+        sq,buy,bank,ft,tot,nt=sq0.copy(),D.val[sq0,10].copy(),b0,1,0,0;Vp=V0 if(p and p[0]=='current') else V1
         for g in range(10,D.N+1):
-            if not any(D.g[g,t] for t in range(1,21)):continue
-            avg=D.P[:,1:g].sum(1)/np.maximum(1,(D.M[:,1:g]>0).sum(1))*(D.M[:,max(1,g-3):g].sum(1)>=180)*D.listed[:,g];cost=np.nan_to_num(D.val[:,g])*(D.M[:,max(1,g-3):g].sum(1)>=180)*D.listed[:,g]
-            c={'top projection':V[g][:,0].argmax(),'best season average':avg.argmax(),'dearest regular':cost.argmax(),'Haaland':hl[0] if hl else None}
-            for k,i in c.items():T.setdefault(k,{}).setdefault(s,[]).append(D.P[i,g])
-            # switch rule
-            h=hl[0];b=V[g][:,0].argmax()
-            for th in(.5,1.,2.):T.setdefault(f'Haaland unless +{th}',{}).setdefault(s,[]).append(D.P[b if V[g][b,0]-V[g][h,0]>=th else h,g])
-    print('captain raw points per GW');[print(f'{k:22}',{s:round(float(np.mean(v)),2) for s,v in d.items()},round(float(np.mean([x for v in d.values() for x in v])),2)) for k,d in T.items()]
+            if g not in V1:continue
+            if p and g>10:
+                k=p[0];f=D.P[:,max(1,g-5):g].sum(1)/5
+                if k in('current','ridge+ret+crowd'):U=Vp
+                elif k=='form':U={g:rank4(f)}
+                elif k=='avg':U={g:rank4(D.P[:,1:g].sum(1)/(g-1)*(D.M[:,max(1,g-3):g].sum(1)>=90))}
+                elif k=='crowd':U={g:rank4(np.clip(D.net[:,g],-1,5)*np.minimum(D.own[:,g],.5)*5*(D.listed[:,g]))}
+                else:U={g:V1[g]*.5+.5*rank4(f)}
+                m=moves(D,U,g,sq,buy,bank,p[1]);best=(0,0.)
+                for j in range(1,len(m)):
+                    paid=max(0,j-ft)
+                    if paid and len(p)<4:continue
+                    need=p[2]*j+(paid*(4+p[3]-p[2]) if paid else 0)
+                    if m[j][0]>=need and m[j][0]-need>=best[1]:best=(j,m[j][0]-need)
+                j=best[0]
+                if j:_,sq,buy,bank=m[j];tot-=4*max(0,j-ft)
+                nt+=j;ft=min(5,max(0,ft-j)+1)
+            # every rule is scored with the same line-up chooser
+            tot+=play(D,V1 if k_lineup(p) else V0,g,sq)
+        o[nm]=(float(tot),nt)
+    return s,seed,o
+def k_lineup(p):return not(p and p[0]=='current')
+def transfers(n):
+    global C
+    with Pool(2) as P:C=dict(P.map(prep2,[(s,v) for v in('current','ridge+ret+crowd') for s in SE],chunksize=1))
+    print('CAPTAIN raw points per GW, GW10-38, same sample for every rule')
+    T=defaultdict(lambda:defaultdict(list))
+    for s in SE:
+        D,V0=C[s,'current'];V=C[s,'ridge+ret+crowd'][1];hl=[i for i,n in D.name.items() if 'Haaland' in str(n)]
+        prem=None
+        for g in V:
+            reg=(D.M[:,max(1,g-3):g].sum(1)>=180)&D.listed[:,g];v=V[g][:,0];c={'top projection, new model':v.argmax(),'top projection, old model':V0[g][:,0].argmax(),'best season average':(D.P[:,1:g].sum(1)/np.maximum(1,(D.M[:,1:g]>0).sum(1))*reg).argmax(),'most owned regular':(D.own[:,g]*reg).argmax(),'dearest regular':(np.nan_to_num(D.val[:,g])*reg).argmax()}
+            d=c['dearest regular'];top=v.argmax();c['dearest unless +1.0']=top if v[top]-v[d]>=1 else d;c['dearest unless +0.5']=top if v[top]-v[d]>=.5 else d
+            if hl and s>='2022-23':
+                h=hl[0];c['Haaland always']=h;c['Haaland unless +1.0']=top if v[top]-v[h]>=1 else h;c['Haaland unless +0.5']=top if v[top]-v[h]>=.5 else h
+            for k,i in c.items():T[k][s].append(D.P[i,g])
+    for k,d in T.items():
+        L4=[x for s in SE[2:] for x in d[s]];A=[x for s in SE for x in d[s]];print(f'{k:28}',{s:round(float(np.mean(d[s])),2) for s in SE if d[s]},'2022-26',round(float(np.mean(L4)),2),'all six',round(float(np.mean(A)),2) if len(d)==6 else '-')
+    with Pool(2) as P:R=P.map(run,[(s,k) for s in SE for k in range(n)],chunksize=1)
+    json.dump(R,open(CACHE_DIR/'transfers.json','w'));print('\nTRANSFERS: gain per GW over doing nothing, mean of',n,'starting squads')
+    for nm in POL:
+        b=[np.mean([o[nm][0]-o['do nothing'][0] for q,_,o in R if q==s])/29 for s in SE];print(f'{nm:36}',[round(float(x),1) for x in b],'mean',round(float(np.mean(b)),2),'transfers',round(np.mean([o[nm][1] for _,_,o in R])))
+    f=lambda a,b:[round(float(np.mean([o[a][0]-o[b][0] for q,_,o in R if q==s])/29),2) for s in SE]
+    for a,b in(('new model, up to 2, 1+','buy form (last 5)'),('new model, up to 2, 2.5+','buy form (last 5)'),('new model, up to 2, 2.5+','old model, up to 2, 2.5+'),('new model, up to 2, 1+','buy what the crowd buys')):
+        x=f(a,b);print(a,'-',b,x,'mean',round(np.mean(x),2),'t',round(np.mean(x)/(np.std(x,ddof=1)/6**.5),2))
+
 if __name__=='__main__':
-    c=sys.argv[1] if len(sys.argv)>1 else 'holdout'
-    {'holdout':holdout,'captains':captains,'transfers':lambda:transfers(int(sys.argv[2]) if len(sys.argv)>2 else 20)}[c]()
+    c=sys.argv[1] if len(sys.argv)>1 else 'accuracy'
+    for s in SE:fetch(s,'gws/merged_gw.csv');fetch(s,'teams.csv')   # before the workers start
+    accuracy() if c=='accuracy' else transfers(int(sys.argv[2]) if len(sys.argv)>2 else 10)

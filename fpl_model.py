@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""FPL validation and projection, v1.2 (2027-01-01).
+"""FPL validation and projection, v1.3 (2027-01-01).
+
+v1.3: adds returning-player and crowd signals (ownership, net transfers). In six
+past seasons this cut the error in all six. Explicit status rules; missing values
+are logged and never read as zero; calibration and typical error are reported.
+Rejected after testing: separate start/substitute minutes model (no gain).
 
 v1.2: availability is set per gameweek from FPL's own return dates; past
 predictions use the fixture list archived at the time; a player with no fixture
@@ -28,7 +33,11 @@ OUT.mkdir(parents=True, exist_ok=True)
 NOW = dt.datetime.now(dt.timezone.utc)
 RIDGE, SHRINK_MIN, FIRST_GW, MIN_RECENT = 50.0, 900, 7, 30   # fixed in advance, not tuned
 POS = {1: 'GK', 2: 'DEF', 3: 'MID', 4: 'FWD'}
-num = lambda x: float(x) if x not in (None, '') else 0.0
+VERSION = '1.3'
+class Missing(Exception): pass
+def num(x, field='value'):
+    if x in (None, ''): raise Missing(field)
+    return float(x)
 load = lambda p: json.loads((REPO / 'data' / p).read_text())
 git = lambda *a: subprocess.run(['git', '-C', str(REPO), *a], capture_output=True, text=True, check=True).stdout
 
@@ -38,7 +47,7 @@ events = {e['id']: e for e in boot['events']}
 done = [g for g in events if events[g]['finished'] and events[g]['data_checked']]
 nxt = next(g for g in events if events[g]['is_next'])
 live = {g: {e['id']: e['stats'] for e in load(f'live/gw{g}.json')['elements']} for g in done}
-snap, snap_time, fix_then = {}, {}, {}
+snap, snap_time, fix_then, managers = {}, {}, {}, {}
 for g in done:
     ref = git('log', '-1', '--before=' + events[g]['deadline_time'], '--format=%H %cI', '--', 'data/bootstrap-static.json').split()
     if ref:
@@ -46,21 +55,24 @@ for g in done:
         if fr: fix_then[g] = json.loads(git('show', fr + ':data/fixtures.json'))
         b = json.loads(git('show', ref[0] + ':data/bootstrap-static.json'))
         if [e['id'] for e in b['events'] if e['is_next']] == [g]:
-            snap[g], snap_time[g] = {e['id']: e for e in b['elements']}, ref[1]
-snap[nxt] = {e['id']: e for e in boot['elements']}
+            snap[g], snap_time[g], managers[g] = {e['id']: e for e in b['elements']}, ref[1], b['total_players']
+snap[nxt] = {e['id']: e for e in boot['elements']}; managers[nxt] = boot['total_players']
 
 # 2 validate ----------------------------------------------------------------
 log = []
 MONTH = {m: i + 1 for i, m in enumerate('Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split())}
 season0 = int(boot['events'][0]['deadline_time'][:4])
+STATUS = {'a': 1.0, 'd': .5, 'i': 0.0, 's': 0.0, 'u': 0.0, 'n': 0.0}   # used only when FPL gives no percentage
 def availability(e, g, h):
     """chance of being available in each of the next h gameweeks"""
-    c = e['chance_of_playing_next_round']; now = 0 if e['status'] in 'un' else 1 if c is None else c / 100; out = [now]
+    c, st = e['chance_of_playing_next_round'], e['status']; gone = st in ('u', 'n')     # u = left the club, n = not eligible
+    if st not in STATUS: raise Missing(f'status {st!r}')
+    now = 0 if gone else STATUS[st] if c is None else c / 100; out = [now]
     m = re.search(r'(?:back|until) (\d{1,2}) (\w{3})', e['news'] or '')
     back = f"{season0 + (MONTH[m[2]] < 7)}-{MONTH[m[2]]:02}-{int(m[1]):02}" if m and m[2] in MONTH else None
     for k in range(1, h):
         if e['status'] == 'a': out.append(now)
-        elif e['status'] in 'un': out.append(0)
+        elif gone: out.append(0)
         elif back: out.append(float(events[min(g + k, 38)]['deadline_time'][:10] >= back))
         else: out.append(max(now, (.5, .6, .7)[k - 1]) if now > 0 else (.15, .25, .35)[k - 1])
     return out
@@ -72,6 +84,19 @@ check(age <= 12, 'HIGH', 'snapshot age (h)', '<=12', f'{age:.1f}', 'last-updated
 check(len(fixtures) == 380, 'HIGH', 'fixture count', 380, len(fixtures), 'fixtures.json', 'refetch fixtures')
 for g in done:
     check(g in snap, 'MEDIUM', f'GW{g} pre-deadline snapshot', 'present', 'missing', 'git history', 'GW left out of backtest')
+ids = [e['id'] for e in boot['elements']]; clubs = {t['id'] for t in boot['teams']}
+check(len(ids) == len(set(ids)), 'HIGH', 'duplicate player ids', 0, len(ids) - len(set(ids)), 'bootstrap', 'refetch')
+check(len(clubs) == 20, 'HIGH', 'clubs', 20, len(clubs), 'bootstrap', 'refetch')
+if done and done[-1] in snap:
+    lost = set(snap[done[-1]]) - set(ids); check(not lost, 'MEDIUM', 'players missing since last deadline', 0, len(lost), 'bootstrap', 'check ids')
+for f in fixtures:
+    check(f['event'] is None or f['event'] in events, 'HIGH', f"fixture {f['id']} gameweek", '1-38', f['event'], 'fixtures.json', 'refetch')
+    if f['event'] in events and f['kickoff_time']: check(f['kickoff_time'] >= events[f['event']]['deadline_time'], 'MEDIUM', f"fixture {f['id']} starts before its deadline", events[f['event']]['deadline_time'], f['kickoff_time'], 'fixtures.json', 'gameweek mapping')
+for g in done[-1:]:
+    for i, x in live[g].items():
+        for k in ('minutes', 'total_points', 'starts', 'expected_goals', 'expected_goal_involvements'):
+            check(x.get(k) not in (None, ''), 'MEDIUM', f'GW{g} player {i} {k}', 'present', 'MISSING', f'live/gw{g}.json', 'player excluded, not set to zero')
+        check(x.get('expected_goals') in (None, '') or 0 <= float(x['expected_goals']) < 6, 'MEDIUM', f'GW{g} player {i} xG', '0-6', x.get('expected_goals'), f'live/gw{g}.json', 'impossible value')
 per = defaultdict(int)
 for f in fixtures:
     if f['event']: per[f['event'], f['team_h']] += 1; per[f['event'], f['team_a']] += 1
@@ -82,6 +107,9 @@ for g in events:
 for i, e in snap[nxt].items():
     s = [sum(live[g].get(i, {}).get(k, 0) for g in done) for k in ('minutes', 'total_points')]
     check(s == [e['minutes'], e['total_points']], 'MEDIUM', e['web_name'] + ' minutes/points total', s, [e['minutes'], e['total_points']], 'live vs bootstrap', 'points correction or stale live file')
+    check(e['element_type'] in POS and e['team'] in clubs, 'HIGH', e['web_name'] + ' position/club', 'valid', (e['element_type'], e['team']), 'bootstrap', 'refetch')
+    check(e['status'] in STATUS, 'HIGH', e['web_name'] + ' status', '/'.join(STATUS), e['status'], 'bootstrap', 'new status code: update the rules')
+    check(e['status'] == 'a' or e['chance_of_playing_next_round'] is not None, 'MEDIUM', e['web_name'] + ' chance of playing', 'present', 'MISSING', 'bootstrap', 'default for the status used')
     check(35 <= e['now_cost'] <= 180, 'HIGH', e['web_name'] + ' price', '3.5-18.0', e['now_cost'] / 10, 'bootstrap', 'refetch')
     for g in done[-1:]:
         if g in snap and i in snap[g]:
@@ -118,10 +146,19 @@ def build(g, h):
     for i, e in snap[g].items():
         st = [live[q].get(i, {}) for q in past]; m = [s.get('minutes', 0) for s in st]; p = [s.get('total_points', 0) for s in st]
         if sum(m[-5:]) < MIN_RECENT: continue
-        avs = availability(e, g, h); av = sum(avs) / h; nf = [len(plan[q, e['team']]) for q in range(g, g + h)]
-        R.append(dict(g=g, i=i, name=e['web_name'], pos=e['element_type'], cost=e['now_cost'] / 10, sm=sum(m), sp=sum(p), m3=sum(m[-3:]) / 3, m5=m[-5:], s5=[s.get('starts', 0) for s in st[-5:]], yellows=e['yellow_cards'], av=av, avs=avs, nf=nf,
-            season=sum(p) / len(p) * h, form5=sum(p[-5:]) / 5 * h, ep=num(e['ep_next']) * h, xgi=sum(num(s.get('expected_goal_involvements')) for s in st) / sum(m) * 90,
-            fix=sum(((D[o] if e['element_type'] >= 3 else 2 - A[o]) * k) for q in range(g, g + h) for o, k in plan[q, e['team']]) / h))
+        try:
+            avs = availability(e, g, h); av = sum(avs) / h; nf = [len(plan[q, e['team']]) for q in range(g, g + h)]
+            R.append(dict(g=g, i=i, name=e['web_name'], pos=e['element_type'], cost=e['now_cost'] / 10, sm=sum(m), sp=sum(p), m3=sum(m[-3:]) / 3, m5=m[-5:], s5=[s.get('starts', 0) for s in st[-5:]], yellows=e['yellow_cards'], av=av, avs=avs, nf=nf,
+                season=sum(p) / len(p) * h, form5=sum(p[-5:]) / 5 * h, ep=num(e['ep_next']) * h, xgi=sum(num(s.get('expected_goal_involvements'), 'xG involvement') for s in st if s)   # {} = not registered yet
+                 / sum(m) * 90,
+                fix=sum(((D[o] if e['element_type'] >= 3 else 2 - A[o]) * k) for q in range(g, g + h) for o, k in plan[q, e['team']]) / h))
+            own = num(e['selected_by_percent'], 'ownership') / 100; net = (num(e['transfers_in_event'], 'transfers in') - num(e['transfers_out_event'], 'transfers out')) / max(own * managers[g], 1e4)
+            played = [(s['minutes'], s['starts']) for s in st if s.get('minutes', 0) > 0]; zero = next((k for k, v in enumerate(reversed(m[-6:])) if v > 0), 6)
+            R[-1]['ret'] = [sum(s > 0 for _, s in played) / len(played), sum(v for v, _ in played) / len(played) / 90, zero / 5, float(m[-1] > 0 and sum(v == 0 for v in m[-6:-1]) >= 3), sum(s > 0 for _, s in played[-8:]) / len(played[-8:])]
+            R[-1]['crowd'] = [float(np.log(own + 1e-4)), min(2, max(-1, net))]
+        except Missing as x:
+            if R and R[-1]['i'] == i: R.pop()
+            check(False, 'MEDIUM', f"GW{g} {e['web_name']} {x}", 'present', 'MISSING', 'snapshot', 'player excluded, not set to zero')
     for k in POS:
         v = [r for r in R if r['pos'] == k]; mu = sum(r['sp'] for r in v) / sum(r['sm'] for r in v)
         for r in v:
@@ -129,7 +166,7 @@ def build(g, h):
             r['shrunk'] = r['rate'] * r['m3'] * h * r['av']      # kept as a baseline
     for r in R:
         r['h'] = h
-        r['xm'] = [1, *(v / 90 for v in r['m5']), r['sm'] / len(past) / 90, sum(r['s5']) / 5, r['s5'][-1], r['av'], r['av'] * r['m5'][-1] / 90, r['cost'], r['pos'] == 1, r['pos'] == 2, r['pos'] == 4]
+        r['xm'] = [1, *(v / 90 for v in r['m5']), r['sm'] / len(past) / 90, sum(r['s5']) / 5, r['s5'][-1], r['av'], r['av'] * r['m5'][-1] / 90, r['cost'], r['pos'] == 1, r['pos'] == 2, r['pos'] == 4, *r['ret'], *r['crowd']]
         if g + h - 1 <= done[-1]:
             r['y'] = sum(live[q].get(r['i'], {}).get('total_points', 0) for q in range(g, g + h))
             r['ym'] = sum(live[q].get(r['i'], {}).get('minutes', 0) for q in range(g, g + h)) / h
@@ -143,7 +180,7 @@ def ridge(R, xk, yk):
     return lambda r: float((np.array(r[xk], float) - mu) / sd @ w)
 def features(r, mins):
     em = min(90, max(0, mins(r))) * (r['av'] > 0); h = r['h']; s = r['rate'] * em * h; r['em'] = em
-    r['x'] = [1, s, r['season'], r['ep'], r['xgi'] * em / 90 * h, r['cost'], (r['fix'] - 1) * s, em / 90, r['av'], r['pos'] == 1, r['pos'] == 2, r['pos'] == 4]
+    r['x'] = [1, s, r['season'], r['ep'], r['xgi'] * em / 90 * h, r['cost'], (r['fix'] - 1) * s, em / 90, r['av'], r['pos'] == 1, r['pos'] == 2, r['pos'] == 4, *r['crowd']]
 def fit(R):
     mins = ridge(R, 'xm', 'ym')
     for r in R: features(r, mins)
@@ -152,16 +189,19 @@ def fit(R):
         features(r, mins); return pts(r) if r['av'] > 0 and sum(r['nf']) else 0.0      # out, or no match
     return predict
 
-proj, bt = defaultdict(dict), []
+proj, bt, cal, spread = defaultdict(dict), [], [], {}
 for h in (1, 4):
     W = {g: build(g, h) for g in done if g >= FIRST_GW and g in snap and g + h - 1 <= done[-1]}; test = []
     for g in W:
         tr = [q for q in W if q + h <= g]
         if len(tr) < 2: continue
         m = fit([r for q in tr for r in W[q]])
-        for r in W[g]: test.append({**r, 'model': m(r)})
+        for r in W[g]: v = m(r); test.append({**r, 'model': v})
     # 5 backtest
-    for lab, T in [('ALL', test)] + [(POS[k], [r for r in test if r['pos'] == k]) for k in POS] + [(f'GW{g}', [r for r in test if r['g'] == g]) for g in W]:
+    cal += [[h, f'{a}-{b}', len(z), round(np.mean([r['model'] for r in z]), 2), round(np.mean([r['y'] for r in z]), 2), round(np.std([r['y'] - r['model'] for r in z]), 2)]
+            for a, b in zip((-9, 1, 2, 3, 4, 5, 6), (1, 2, 3, 4, 5, 6, 99)) for z in [[r for r in test if a * h ** .9 <= r['model'] < b * h ** .9]] if len(z) >= 20]
+    band = {k: [float(np.std([r['y'] - r['model'] for r in test if r['pos'] == k and lo <= r['em'] < hi] or [np.nan])) for lo, hi in ((0, 45), (45, 75), (75, 91))] for k in POS}; spread[h] = band
+    for lab, T in [('ALL', test)] + [(POS[k], [r for r in test if r['pos'] == k]) for k in POS] + [(f'GW{g}', [r for r in test if r['g'] == g]) for g in W] + [(f'price {a}-{b}', [r for r in test if a <= r['cost'] < b]) for a, b in ((0, 5.5), (5.5, 8), (8, 20))] + [(f'minutes {a}-{b}', [r for r in test if a <= r['em'] < b]) for a, b in ((0, 45), (45, 75), (75, 91))]:
         if len(T) < 20: continue
         for k in ('season', 'form5', 'ep', 'shrunk', 'model'):
             e = np.array([r[k] - r['y'] for r in T])
@@ -171,9 +211,11 @@ for h in (1, 4):
 # 6 report
 covered = set(proj); unknown = [e['web_name'] for i, e in snap[nxt].items() if i not in covered and e['status'] == 'a' and e['minutes'] >= 270]
 write('no_projection.csv', ['player'], [[x] for x in unknown])          # unavailable, which is not the same as zero
+write('calibration.csv', ['horizon', 'projected_band_1gw_units', 'n', 'mean_projected', 'mean_actual', 'typical_error'], cal)
+write('validation_log.csv', LOGHEAD, log)
 write('backtest.csv', ['horizon_gws', 'group', 'method', 'n', 'MAE', 'RMSE', 'bias', 'corr'], bt)
-write('projections.csv', ['made_utc', 'data_utc', 'next_gw', 'id', 'player', 'pos', 'price', 'next1', 'next4', 'last3_mins', 'availability', 'exp_mins', 'yellows'],
-      [[NOW.isoformat(timespec='seconds'), updated.isoformat(), nxt, r['i'], r['name'], POS[r['pos']], r['cost'], round(r['p1'], 2), round(r['p4'], 2), round(r['m3']), r['avs'][0], round(r['em1']), r['yellows']]
+write('projections.csv', ['made_utc', 'data_utc', 'next_gw', 'id', 'player', 'pos', 'price', 'next1', 'next4', 'last3_mins', 'availability', 'exp_mins', 'yellows', 'model_version', 'typical_error1', 'typical_error4', 'state'],
+      [[NOW.isoformat(timespec='seconds'), updated.isoformat(), nxt, r['i'], r['name'], POS[r['pos']], r['cost'], round(r['p1'], 2), round(r['p4'], 2), round(r['m3']), r['avs'][0], round(r['em1']), r['yellows'], VERSION, *(round(spread[h][r['pos']][0 if r[f'em{h}'] < 45 else 1 if r[f'em{h}'] < 75 else 2], 1) for h in (1, 4)), 'ESTIMATED']
        for r in sorted(proj.values(), key=lambda r: -r['p4'])])
 print(f'GW{nxt}: {len(proj)} projections, {len(log)} log entries, data {updated}')
 for r in bt:
