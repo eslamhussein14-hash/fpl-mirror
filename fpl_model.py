@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""FPL validation and projection, v1.1 (2027-01-01).
+"""FPL validation and projection, v1.2 (2027-01-01).
+
+v1.2: availability is set per gameweek from FPL's own return dates; past
+predictions use the fixture list archived at the time; a player with no fixture
+scores zero. Injured players with no return date are no longer written off for
+all four gameweeks.
 
 v1.1: learned minutes model; players with 30+ minutes in the last five
 gameweeks are included (was 180), so returning players get a projection.
@@ -14,7 +19,7 @@ Stages: 1 collect  2 validate (stops on HIGH failures)  3 features
         4 walk-forward ridge  5 backtest against baselines  6 report files
 Writes validation_log.csv, backtest.csv, projections.csv.
 """
-import csv, datetime as dt, json, math, subprocess, sys, pathlib
+import csv, datetime as dt, json, re, subprocess, sys, pathlib
 from collections import defaultdict
 import numpy as np
 
@@ -33,10 +38,12 @@ events = {e['id']: e for e in boot['events']}
 done = [g for g in events if events[g]['finished'] and events[g]['data_checked']]
 nxt = next(g for g in events if events[g]['is_next'])
 live = {g: {e['id']: e['stats'] for e in load(f'live/gw{g}.json')['elements']} for g in done}
-snap, snap_time = {}, {}
+snap, snap_time, fix_then = {}, {}, {}
 for g in done:
     ref = git('log', '-1', '--before=' + events[g]['deadline_time'], '--format=%H %cI', '--', 'data/bootstrap-static.json').split()
     if ref:
+        fr = git('log', '-1', '--before=' + events[g]['deadline_time'], '--format=%H', '--', 'data/fixtures.json').strip()
+        if fr: fix_then[g] = json.loads(git('show', fr + ':data/fixtures.json'))
         b = json.loads(git('show', ref[0] + ':data/bootstrap-static.json'))
         if [e['id'] for e in b['events'] if e['is_next']] == [g]:
             snap[g], snap_time[g] = {e['id']: e for e in b['elements']}, ref[1]
@@ -44,6 +51,19 @@ snap[nxt] = {e['id']: e for e in boot['elements']}
 
 # 2 validate ----------------------------------------------------------------
 log = []
+MONTH = {m: i + 1 for i, m in enumerate('Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split())}
+season0 = int(boot['events'][0]['deadline_time'][:4])
+def availability(e, g, h):
+    """chance of being available in each of the next h gameweeks"""
+    c = e['chance_of_playing_next_round']; now = 0 if e['status'] in 'un' else 1 if c is None else c / 100; out = [now]
+    m = re.search(r'(?:back|until) (\d{1,2}) (\w{3})', e['news'] or '')
+    back = f"{season0 + (MONTH[m[2]] < 7)}-{MONTH[m[2]]:02}-{int(m[1]):02}" if m and m[2] in MONTH else None
+    for k in range(1, h):
+        if e['status'] == 'a': out.append(now)
+        elif e['status'] in 'un': out.append(0)
+        elif back: out.append(float(events[min(g + k, 38)]['deadline_time'][:10] >= back))
+        else: out.append(max(now, (.5, .6, .7)[k - 1]) if now > 0 else (.15, .25, .35)[k - 1])
+    return out
 def check(ok, sev, var, expected, got, src, todo):
     if not ok: log.append([NOW.isoformat(timespec='seconds'), var, expected, got, src, sev, todo])
 updated = dt.datetime.fromisoformat((REPO / 'data/last-updated.txt').read_text().strip().replace('Z', '+00:00'))
@@ -73,10 +93,16 @@ write('validation_log.csv', LOGHEAD, log)
 if any(r[5] == 'HIGH' for r in log): sys.exit('HIGH validation failure, no projections made. See validation_log.csv')
 
 # 3 features ----------------------------------------------------------------
-games = defaultdict(list)
-for f in fixtures:
-    if f['event']:
-        games[f['event'], f['team_h']].append((f['team_a'], 1.1)); games[f['event'], f['team_a']].append((f['team_h'], .9))
+def schedule(fx):
+    d = defaultdict(list)
+    for f in fx:
+        if f['event']:
+            d[f['event'], f['team_h']].append((f['team_a'], 1.1)); d[f['event'], f['team_a']].append((f['team_h'], .9))
+    return d
+games = schedule(fixtures)                       # played matches: results are final
+planned = {g: schedule(f) for g, f in fix_then.items()}; planned[nxt] = games
+for g in done:
+    if g in snap and g not in planned: planned[g] = games; check(False, 'MEDIUM', f'GW{g} archived fixtures', 'present', 'missing', 'git history', 'current list used instead')
 xgf = defaultdict(float)
 for g in done:
     for i, s in live[g].items():
@@ -88,19 +114,19 @@ def ratings(g):
         A[t] = (sum(a) + 6 * mu) / (len(a) + 6) / mu; D[t] = (sum(d) + 6 * mu) / (len(d) + 6) / mu
     return A, D
 def build(g, h):
-    past = [q for q in done if q < g]; A, D = ratings(g); R = []
+    past = [q for q in done if q < g]; A, D = ratings(g); R = []; plan = planned[g]
     for i, e in snap[g].items():
         st = [live[q].get(i, {}) for q in past]; m = [s.get('minutes', 0) for s in st]; p = [s.get('total_points', 0) for s in st]
         if sum(m[-5:]) < MIN_RECENT: continue
-        c = e['chance_of_playing_next_round']; av = 0 if e['status'] in 'un' else 1 if c is None else c / 100
-        R.append(dict(g=g, i=i, name=e['web_name'], pos=e['element_type'], cost=e['now_cost'] / 10, sm=sum(m), sp=sum(p), m3=sum(m[-3:]) / 3, m5=m[-5:], s5=[s.get('starts', 0) for s in st[-5:]], yellows=e['yellow_cards'], av=av,
+        avs = availability(e, g, h); av = sum(avs) / h; nf = [len(plan[q, e['team']]) for q in range(g, g + h)]
+        R.append(dict(g=g, i=i, name=e['web_name'], pos=e['element_type'], cost=e['now_cost'] / 10, sm=sum(m), sp=sum(p), m3=sum(m[-3:]) / 3, m5=m[-5:], s5=[s.get('starts', 0) for s in st[-5:]], yellows=e['yellow_cards'], av=av, avs=avs, nf=nf,
             season=sum(p) / len(p) * h, form5=sum(p[-5:]) / 5 * h, ep=num(e['ep_next']) * h, xgi=sum(num(s.get('expected_goal_involvements')) for s in st) / sum(m) * 90,
-            fix=sum(((D[o] if e['element_type'] >= 3 else 2 - A[o]) * k) for q in range(g, g + h) for o, k in games[q, e['team']]) / h))
+            fix=sum(((D[o] if e['element_type'] >= 3 else 2 - A[o]) * k) for q in range(g, g + h) for o, k in plan[q, e['team']]) / h))
     for k in POS:
         v = [r for r in R if r['pos'] == k]; mu = sum(r['sp'] for r in v) / sum(r['sm'] for r in v)
         for r in v:
             r['rate'] = (r['sp'] + mu * SHRINK_MIN) / (r['sm'] + SHRINK_MIN)
-            r['shrunk'] = r['rate'] * r['m3'] * h * (r['av'] + h - 1) / h      # kept as a baseline
+            r['shrunk'] = r['rate'] * r['m3'] * h * r['av']      # kept as a baseline
     for r in R:
         r['h'] = h
         r['xm'] = [1, *(v / 90 for v in r['m5']), r['sm'] / len(past) / 90, sum(r['s5']) / 5, r['s5'][-1], r['av'], r['av'] * r['m5'][-1] / 90, r['cost'], r['pos'] == 1, r['pos'] == 2, r['pos'] == 4]
@@ -123,7 +149,7 @@ def fit(R):
     for r in R: features(r, mins)
     pts = ridge(R, 'x', 'y')
     def predict(r):
-        features(r, mins); return pts(r)
+        features(r, mins); return pts(r) if r['av'] > 0 and sum(r['nf']) else 0.0      # out, or no match
     return predict
 
 proj, bt = defaultdict(dict), []
@@ -143,9 +169,11 @@ for h in (1, 4):
     m = fit([r for g in W for r in W[g]])
     for r in build(nxt, h): p = m(r); proj[r['i']].update(r, **{f'p{h}': p, f'em{h}': r['em']})
 # 6 report
+covered = set(proj); unknown = [e['web_name'] for i, e in snap[nxt].items() if i not in covered and e['status'] == 'a' and e['minutes'] >= 270]
+write('no_projection.csv', ['player'], [[x] for x in unknown])          # unavailable, which is not the same as zero
 write('backtest.csv', ['horizon_gws', 'group', 'method', 'n', 'MAE', 'RMSE', 'bias', 'corr'], bt)
 write('projections.csv', ['made_utc', 'data_utc', 'next_gw', 'id', 'player', 'pos', 'price', 'next1', 'next4', 'last3_mins', 'availability', 'exp_mins', 'yellows'],
-      [[NOW.isoformat(timespec='seconds'), updated.isoformat(), nxt, r['i'], r['name'], POS[r['pos']], r['cost'], round(r['p1'], 2), round(r['p4'], 2), round(r['m3']), r['av'], round(r['em1']), r['yellows']]
+      [[NOW.isoformat(timespec='seconds'), updated.isoformat(), nxt, r['i'], r['name'], POS[r['pos']], r['cost'], round(r['p1'], 2), round(r['p4'], 2), round(r['m3']), r['avs'][0], round(r['em1']), r['yellows']]
        for r in sorted(proj.values(), key=lambda r: -r['p4'])])
 print(f'GW{nxt}: {len(proj)} projections, {len(log)} log entries, data {updated}')
 for r in bt:

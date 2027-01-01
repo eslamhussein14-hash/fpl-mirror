@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """FPL system: top-200 tracker, prediction archive, squad optimizer, league simulator.
 
-  python3 fpl_system.py all       every step that is due (used by GitHub Actions)
+  python3 fpl_system.py all       elite + tables + archive (used by GitHub Actions). It never
+                                  writes decisions: the repository is public and rivals can read it.
   python3 fpl_system.py elite     capture the top-200 cohort and squads (needs the FPL API)
   python3 fpl_system.py archive   save projections before a deadline, score old ones
-  python3 fpl_system.py decide    squad options and league simulation -> data/reports/
+  python3 fpl_system.py decide    squad options and league outlook, printed only (run privately)
 
 Rules: captured files are never overwritten. The cohort for gameweek N is fixed from
 the ranking after N-1, so results are never judged on managers picked with hindsight.
@@ -16,7 +17,8 @@ import numpy as np
 
 ROOT = pathlib.Path(__file__).resolve().parent; DATA = ROOT / 'data'; API = 'https://fantasy.premierleague.com/api'
 NOW = dt.datetime.now(dt.timezone.utc); STAMP = NOW.strftime('%Y%m%dT%H%M%SZ')
-COHORT, PAUSE, FT_VALUE, BENCH = 200, .25, 1.0, .1     # FT_VALUE and BENCH are judgment, not fitted
+COHORT, PAUSE, BENCH = 200, .25, .1
+BAR = 2.5   # projected points over 4 GWs needed per transfer; best of the no-hit rules in 180 simulated past seasons
 POS = {1: 'GK', 2: 'DEF', 3: 'MID', 4: 'FWD'}
 load = lambda p: json.loads((DATA / p).read_text())
 when = lambda s: dt.datetime.fromisoformat(s.replace('Z', '+00:00'))
@@ -92,6 +94,11 @@ def elite_tables():
         top_cap = cap.most_common(1)[0][0]; r20 = Counter(m['captain'] for m in M if m['rank'] <= 20).most_common(1)[0][0]
         four = lambda c: round(np.mean([sum(x.get(i, 0) for x in P4) for i, _ in c.most_common(10)]), 2) if all(P4) and c else ''
         score.append([g, n, E[top_cap]['web_name'], P[top_cap], E[r20]['web_name'], P[r20], P.get(411, 0), round(d(buy, 10), 2), round(d(sell, 10), 2), four(buy), four(sell), round(np.mean([m['hit'] for m in M]), 2), dict(Counter(m['chip'] for m in M if m['chip']))])
+    C = {int(f.stem[-2:]): {m['entry']: m for m in json.loads(f.read_text())['managers']} for f in (DATA / 'elite').glob('cohort_gw*.json')}; mv = []
+    for g in sorted(C):
+        if g - 1 in C:
+            a, b = C[g - 1], C[g]; mv += [[g, e, a[e]['rank'] if e in a else '', b[e]['rank'] if e in b else '', 'stayed' if e in a and e in b else 'entered' if e in b else 'left'] for e in sorted(set(a) | set(b))]
+    if mv: write_csv('elite/movements.csv', ['cohort_for_gw', 'entry', 'rank_before', 'rank_now', 'status'], mv)
     if score: write_csv('elite/scoreboard.csv', ['gw', 'managers', 'top200_captain', 'pts', 'top20_captain', 'pts20', 'haaland_pts', 'top10_buys_next1', 'top10_sells_next1', 'top10_buys_next4', 'top10_sells_next4', 'avg_hit', 'chips'], score)
 
 # ---- projections -----------------------------------------------------------
@@ -155,24 +162,18 @@ def squad_options(P):
     top = {c: sorted(v, key=lambda i: -sum(V[i]))[:14] + sorted(v, key=lambda i: -sum(V[i]) / E[i]['now_cost'])[:6] for c, v in pool.items()}
     ones = [(o, i) for o in S0 for i in set(top[E[o]['element_type']])]; cost = lambda m: E[m[1]]['now_cost'] - sell[m[0]]
     swap = lambda S, *ms: frozenset((S - {m[0] for m in ms}) | {m[1] for m in ms}); tot = lambda S, a=0: sum(val(S, k) for k in range(a, 4))
-    nm = lambda m: f"{E[m[0]]['web_name']} -> {E[m[1]]['web_name']}"; res = [('Do nothing', tot(S0) + FT_VALUE * min(ft, 4), 0, bank, '')]
-    def add(lab, pts, used_now, used_next, b):
-        h = 4 * max(0, used_now - ft); left = min(5, max(ft - used_now, 0) + 1); h += 4 * max(0, used_next - left)
-        res.append((lab, pts - h + FT_VALUE * min(4, max(0, left - used_next - 1)), h, b, ''))
-    good = []
+    nm = lambda m: f"{E[m[0]]['web_name']} -> {E[m[1]]['web_name']}"; res = [('Save the transfer', 0.0, 0, bank)]; t0 = tot(S0)
     for m in ones:
         S = swap(S0, m)
-        if legal(S) and cost(m) <= bank: add(nm(m) + ' now', tot(S), 1, 0, bank - cost(m)); add(nm(m) + ' next GW', base[0] + tot(S, 1), 0, 1, bank - cost(m))
-    for a, b in itertools.combinations(ones, 2):
-        if a[0] == b[0] or a[1] == b[1] or cost(a) + cost(b) > bank: continue
-        S = swap(S0, a, b)
-        if not legal(S): continue
-        later = tot(S, 1); left = bank - cost(a) - cost(b); lab = f'{nm(a)} and {nm(b)}'
-        add(lab + ', both next GW', base[0] + later, 0, 2, left); add(lab + ', both now', val(S, 0) + later, 2, 0, left)
-        for x, y in ((a, b), (b, a)):
-            M = swap(S0, x)
-            if cost(x) <= bank and legal(M): add(f'{nm(x)} now, {nm(y)} next GW', val(M, 0) + later, 1, 1, left)
-    res.sort(key=lambda r: -r[1]); k0 = [(V.get(i, zero)[0], i) for i in S0]
+        if legal(S) and cost(m) <= bank: res.append((nm(m), tot(S) - t0, 1, bank - cost(m)))
+    if ft >= 2:
+        for a, b in itertools.combinations(ones, 2):
+            if a[0] == b[0] or a[1] == b[1] or cost(a) + cost(b) > bank: continue
+            S = swap(S0, a, b)
+            if legal(S): res.append((f'{nm(a)} and {nm(b)}', tot(S) - t0, 2, bank - cost(a) - cost(b)))
+    res.sort(key=lambda r: -(r[1] - BAR * r[2])); k0 = [(V.get(i, zero)[0], i) for i in S0]
+    gone = [E[i]['web_name'] for i in S0 if i not in V]
+    if gone: notes.append('No projection (too few recent minutes), counted as not playing: ' + ', '.join(gone) + '.')
     def xi():
         by = {c: sorted([x for x in k0 if E[x[1]]['element_type'] == c], reverse=True) for c in POS}; o = []
         for d in (3, 4, 5):
@@ -211,27 +212,16 @@ def win_table():
 def decide():
     P = projections()
     if not P: print('no projections: report skipped'); return
-    o = squad_options(P); w = win_table(); E, V = o['E'], o['V']; t, b = o['xi']; best = o['options'][0][1]; none = next(r for r in o['options'] if r[0] == 'Do nothing'); cap = sorted(t, reverse=True)
-    nm = lambda x: f"{E[x[1]]['web_name']} {x[0]:.1f}"; L = [f"# GW{o['gw']} decision report", '', f"Made {NOW:%d %b %Y %H:%M} UTC from data of {(DATA / 'last-updated.txt').read_text().strip()}. Deadline {o['deadline']}. Estimates, not certainties. Team news is NOT included, and players back from injury are usually rated too low.", '',
-        f"**League:** {o['me']['rank']} of {len(w['names'])}, {o['state']['entries'][0]['total'] - o['me']['total']} behind the leader. Estimated chance of winning {w['base'][0]:.0%}, of a top-3 finish {w['base'][1]:.0%}.", '',
-        '**XI:** ' + ', '.join(map(nm, t)), '', '**Bench:** ' + ', '.join(map(nm, b)), '', f"**Captain / vice:** {nm(cap[0])} / {nm(cap[1])}", '', f"**Bank** £{o['bank'] / 10:.1f}m, **free transfers** {o['ft']}", *(['', *o['notes']] if o['notes'] else []), '',
-        '## Transfer plans over 4 gameweeks', '', '| Plan | Gain vs doing nothing | Hit | Bank left |', '| --- | --- | --- | --- |']
-    L += [f"| {r[0]} | {r[1] - none[1]:+.1f} | {r[2]} | £{r[3] / 10:.1f}m |" for r in o['options'][:10]] + ([f'| Do nothing | +0.0 | 0 | £{none[3] / 10:.1f}m |'] if none not in o['options'][:10] else [])
-    L += ['', '## Win chances', '', '| Team | Chance |', '| --- | --- |'] + [f"| {n} | {p:.0%} |" for n, p in sorted(zip(w['names'], w['wins']), key=lambda x: -x[1])[:8]] + ['', '| If Eslam had | Chance of winning |', '| --- | --- |'] + [f'| {a} | {c:.0%} |' for a, c in w['levers']]
-    f = sorted((DATA / 'elite').glob('ownership_gw*.csv'))
-    if f:
-        R = list(csv.DictReader(open(f[-1]))); mine = set(o['sell']); L += ['', f"## Top 200 in GW{R[0]['gw']}", '', '- Most owned that Eslam lacks: ' + ', '.join(f"{r['player']} {r['top200_pct']}%" for r in [r for r in R if int(r['id']) not in mine][:8]),
-            '- Most bought: ' + ', '.join(f"{r['player']} {r['bought_pct']}%" for r in sorted(R, key=lambda r: -float(r['bought_pct']))[:6]), '- Most sold: ' + ', '.join(f"{r['player']} {r['sold_pct']}%" for r in sorted(R, key=lambda r: -float(r['sold_pct']))[:6]),
-            '- Captains: ' + ', '.join(f"{r['player']} {r['captain_pct']}%" for r in sorted(R, key=lambda r: -float(r['captain_pct']))[:4])]
-    else: L += ['', '## Top 200', '', 'No squads captured yet.']
-    txt = '\n'.join(L) + '\n'; (DATA / 'reports').mkdir(exist_ok=True); (DATA / 'reports/latest.md').write_text(txt)
-    if when(o['deadline']) - NOW < dt.timedelta(hours=36): save_new(f"reports/gw{o['gw']:02}_{STAMP}.md", txt)
-    print(txt)
+    o = squad_options(P); w = win_table(); E = o['E']; t, b = o['xi']; cap = sorted(t, reverse=True); nm = lambda x: f"{E[x[1]]['web_name']} {x[0]:.1f}"; best = o['options'][0]
+    print('\n'.join([f"# GW{o['gw']} private report", '', f"Made {NOW:%d %b %Y %H:%M} UTC, data {(DATA / 'last-updated.txt').read_text().strip()}, deadline {o['deadline']}. Model only: no team news.", *o['notes'], '',
+        'XI: ' + ', '.join(map(nm, t)), 'Bench: ' + ', '.join(map(nm, b)), f'Captain: {nm(cap[0])}; vice: {nm(cap[1])}', f"Bank {o['bank'] / 10:.1f}, free transfers {o['ft']}", '',
+        f'Tested rule ({BAR} points per transfer, no hits) says: {best[0]}', 'Plans by gain over 4 GWs (gain, transfers, bank):', *(f'  {r[0]}: {r[1]:+.1f}, {r[2]}, {r[3] / 10:.1f}' for r in o['options'][:12]), '',
+        f"League: {o['me']['rank']} of {len(w['names'])}, {o['state']['entries'][0]['total'] - o['me']['total']} behind. Simulated win chance {w['base'][0]:.0%}: NOT precise. In 21 real leagues, chances of 5-12% came true 10% of the time (9 of 90). Do not base decisions on it."]))
 
 if __name__ == '__main__':
     step = sys.argv[1] if len(sys.argv) > 1 else 'all'; failed = []
     for name, fn in (('elite', elite), ('tables', elite_tables), ('archive', archive), ('decide', decide)):
-        if step in ('all', name) or (step == 'elite' and name == 'tables'):
+        if step == name or (step == 'all' and name != 'decide') or (step == 'elite' and name == 'tables'):
             try: fn()
             except Exception as e: failed.append(name); print(f'FAILED {name}: {type(e).__name__}: {e}')
     sys.exit(1 if failed else 0)
