@@ -1,12 +1,12 @@
 {
- "checked_utc": "2027-01-01T16:32:07Z",
- "snapshot_run_at": "2027-01-01T16:31:15Z",
+ "checked_utc": "2027-01-01T19:15:17Z",
+ "snapshot_run_at": "2027-01-01T19:14:19Z",
  "worst": "OK",
  "results": [
   {
    "level": "OK",
    "check": "freshness",
-   "msg": "last snapshot 2027-01-01T16:31:15Z (Fri 01 Jan 16:31 GMT), 0.0h old"
+   "msg": "last snapshot 2027-01-01T19:14:19Z (Fri 01 Jan 19:14 GMT), 0.0h old"
   },
   {
    "level": "OK",
@@ -16,12 +16,12 @@
   {
    "level": "OK",
    "check": "rivals",
-   "msg": "14 entries, GW18 picks + transfers present for all"
+   "msg": "14 entries, GW19 picks + transfers present for all"
   },
   {
    "level": "OK",
    "check": "progress",
-   "msg": "2027-01-01.csv: 7 stamps, rows/stamp [695]; newest stamp matches bootstrap (695 elements)"
+   "msg": "2027-01-01.csv: 8 stamps, rows/stamp [695]; newest stamp matches bootstrap (695 elements)"
   },
   {
    "level": "OK",
