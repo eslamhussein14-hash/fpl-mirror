@@ -108,9 +108,9 @@
             "last_rank": 2003102,
             "league_id": 276,
             "phase": 6,
-            "rank": 1169261,
+            "rank": 1169259,
             "rank_count": 8881337,
-            "rank_sort": 1175225,
+            "rank_sort": 1175223,
             "total": 390
           },
           {
@@ -119,9 +119,9 @@
             "last_rank": 686609,
             "league_id": 276,
             "phase": 12,
-            "rank": 391839,
+            "rank": 391837,
             "rank_count": 8881337,
-            "rank_sort": 397566,
+            "rank_sort": 397564,
             "total": 243
           }
         ],
@@ -167,9 +167,9 @@
             "last_rank": 2220880,
             "league_id": 314,
             "phase": 6,
-            "rank": 1233818,
+            "rank": 1233816,
             "rank_count": 11442825,
-            "rank_sort": 1239782,
+            "rank_sort": 1239780,
             "total": 390
           },
           {
@@ -178,9 +178,9 @@
             "last_rank": 741317,
             "league_id": 314,
             "phase": 12,
-            "rank": 410376,
+            "rank": 410374,
             "rank_count": 11442825,
-            "rank_sort": 416103,
+            "rank_sort": 416101,
             "total": 243
           }
         ],
@@ -274,9 +274,9 @@
             "last_rank": 220727,
             "league_id": 431170,
             "phase": 1,
-            "rank": 177575,
+            "rank": 177600,
             "rank_count": 3058465,
-            "rank_sort": 178344,
+            "rank_sort": 178369,
             "total": 1139
           },
           {
@@ -285,9 +285,9 @@
             "last_rank": 663862,
             "league_id": 431170,
             "phase": 6,
-            "rank": 377825,
+            "rank": 377824,
             "rank_count": 3057427,
-            "rank_sort": 379903,
+            "rank_sort": 379902,
             "total": 390
           },
           {
@@ -296,9 +296,9 @@
             "last_rank": 224765,
             "league_id": 431170,
             "phase": 12,
-            "rank": 124994,
+            "rank": 125022,
             "rank_count": 3058385,
-            "rank_sort": 127006,
+            "rank_sort": 127036,
             "total": 243
           }
         ],
@@ -312,7 +312,7 @@
         "entry_can_leave": false,
         "entry_last_rank": 220727,
         "entry_percentile_rank": 10,
-        "entry_rank": 177575,
+        "entry_rank": 177600,
         "featured_entry_ids": [],
         "has_cup": false,
         "id": 431170,
@@ -451,9 +451,9 @@
             "last_rank": 1261273,
             "league_id": 2430021,
             "phase": 1,
-            "rank": 901310,
+            "rank": 901309,
             "rank_count": 11442825,
-            "rank_sort": 904215,
+            "rank_sort": 904214,
             "total": 787
           },
           {
@@ -462,9 +462,9 @@
             "last_rank": 2220880,
             "league_id": 2430021,
             "phase": 6,
-            "rank": 1233818,
+            "rank": 1233816,
             "rank_count": 11442825,
-            "rank_sort": 1239782,
+            "rank_sort": 1239780,
             "total": 390
           },
           {
@@ -473,9 +473,9 @@
             "last_rank": 741317,
             "league_id": 2430021,
             "phase": 12,
-            "rank": 410376,
+            "rank": 410374,
             "rank_count": 11442825,
-            "rank_sort": 416103,
+            "rank_sort": 416101,
             "total": 243
           }
         ],
@@ -489,7 +489,7 @@
         "entry_can_leave": false,
         "entry_last_rank": 1261273,
         "entry_percentile_rank": 10,
-        "entry_rank": 901310,
+        "entry_rank": 901309,
         "featured_entry_ids": [],
         "has_cup": false,
         "id": 2430021,
@@ -581,7 +581,7 @@
   "player_region_name": "Egypt",
   "started_event": 1,
   "summary_event_points": 77,
-  "summary_event_rank": 1102805,
+  "summary_event_rank": 1102804,
   "summary_overall_points": 1139,
   "summary_overall_rank": 552595,
   "years_active": 3
