@@ -1,0 +1,56 @@
+name: FPL system
+
+# Top-200 tracking, prediction archive, squad options and league simulation.
+# Runs after every data snapshot, when these files change, or by hand.
+on:
+  workflow_run:
+    workflows: ["Snapshot FPL data"]
+    types: [completed]
+  push:
+    branches: [main]
+    paths: ['.github/workflows/elite.yml', 'fpl_system.py', 'fpl_model.py', 'my_moves.json']
+  schedule:            # fallback if a snapshot run is skipped
+    - cron: '23 6 * * *'
+    - cron: '43 19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fpl-system
+  cancel-in-progress: false
+
+jobs:
+  system:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install --quiet numpy
+      - name: Run every step that is due
+        id: run
+        continue-on-error: true
+        run: python fpl_system.py all
+      - name: Publish whatever succeeded
+        run: |
+          git config user.name "fpl-system bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add data
+          git diff --cached --quiet && exit 0
+          git commit -qm "FPL system $(date -u +'%Y-%m-%d %H:%M') UTC"
+          for n in 1 2 3 4 5; do
+            git pull -q --rebase origin main && git push -q origin HEAD:main && exit 0
+            git rebase --abort 2>/dev/null || true
+            sleep $((n * 10))
+          done
+          exit 1
+      - name: Report a failed step
+        if: steps.run.outcome == 'failure'
+        run: exit 1
