@@ -7,32 +7,38 @@
   python3 fpl_system.py archive   save projections before a deadline, score old ones
   python3 fpl_system.py test      self-checks; "all" refuses to run if one fails
   python3 fpl_system.py decide [OUT:IN:SOLD:BOUGHT ...]   the one decision report, printed only.
-                                  Arguments are transfers already made but not yet public.
+                                  Arguments are transfers already made but not yet public, or
+                                  zero=ID to confirm that a player you own is not expected to play.
 
 Rules: captured files are never overwritten. The cohort for gameweek N is fixed from
 the ranking after N-1, so results are never judged on managers picked with hindsight.
 Managers are stored by entry id, rank and points only, without names.
 """
-import csv, datetime as dt, itertools, json, pathlib, subprocess, sys, time, urllib.request, urllib.error
+import csv, datetime as dt, io, itertools, json, os, pathlib, subprocess, sys, time, shutil, urllib.request, urllib.error
 from collections import Counter, defaultdict
 import numpy as np
 
 ROOT = pathlib.Path(__file__).resolve().parent; DATA = ROOT / 'data'; API = 'https://fantasy.premierleague.com/api'
 NOW = dt.datetime.now(dt.timezone.utc); STAMP = NOW.strftime('%Y%m%dT%H%M%SZ')
 COHORT, PAUSE, BENCH = 200, .25, .1
-BAR = 2.5   # projected points over 4 GWs needed per transfer; best of the no-hit rules in 180 simulated past seasons
+BAR = 2.5   # projected points over 4 GWs needed per transfer. PROVISIONAL: 1 to 4 performed alike on unseen seasons
 POS = {1: 'GK', 2: 'DEF', 3: 'MID', 4: 'FWD'}
 load = lambda p: json.loads((DATA / p).read_text())
 when = lambda s: dt.datetime.fromisoformat(s.replace('Z', '+00:00'))
 
+PENDING = {}                                   # a stage's files reach data/ only if the whole stage succeeds
 def save_new(path, obj):
     """Write once; an existing file is never changed."""
-    p = DATA / path; p.parent.mkdir(parents=True, exist_ok=True)
-    with open(p, 'x') as fh: fh.write(obj if isinstance(obj, str) else json.dumps(obj, separators=(',', ':')))
-    print('saved', path)
+    if (DATA / path).exists() or path in PENDING: raise FileExistsError(path)
+    PENDING[path] = obj if isinstance(obj, str) else json.dumps(obj, separators=(',', ':'))
 def write_csv(path, head, rows):
-    p = DATA / path; p.parent.mkdir(parents=True, exist_ok=True)
-    with open(p, 'w', newline='') as fh: w = csv.writer(fh); w.writerow(head); w.writerows(rows)
+    f = io.StringIO(newline=''); w = csv.writer(f); w.writerow(head); w.writerows(rows); PENDING[path] = f.getvalue()
+def publish():
+    for path, text in PENDING.items():
+        p = DATA / path; p.parent.mkdir(parents=True, exist_ok=True); t = p.with_name(p.name + '.tmp')
+        with open(t, 'w', newline='') as fh: fh.write(text)
+        t.replace(p); print('saved', path)
+    PENDING.clear()
 def get(url, tries=4):
     for k in range(tries):
         try:
@@ -111,27 +117,43 @@ def elite_tables():
 
 # ---- projections -----------------------------------------------------------
 def projections():
-    out = ROOT / '.fpl_out'; r = subprocess.run([sys.executable, str(ROOT / 'fpl_model.py'), str(ROOT), str(out)], capture_output=True, text=True)
-    print(r.stdout.splitlines()[0] if r.stdout else r.stderr[-400:])
-    return None if r.returncode else list(csv.DictReader(open(out / 'projections.csv')))
+    out = ROOT / '.fpl_out'; shutil.rmtree(out, ignore_errors=True)            # never fall back to an older result
+    r = subprocess.run([sys.executable, str(ROOT / 'fpl_model.py'), str(ROOT), str(out)], capture_output=True, text=True)
+    if r.returncode or not (out / 'player_states.csv').exists():
+        bad = [x['variable'] for x in csv.DictReader(open(out / 'validation_log.csv')) if x['severity'] == 'HIGH'][:3] if (out / 'validation_log.csv').exists() else []
+        raise RuntimeError('NO RECOMMENDATION: the model stopped. ' + ('Failed checks: ' + '; '.join(bad) if bad else r.stderr.strip()[-200:]))
+    print(r.stdout.splitlines()[0]); return list(csv.DictReader(open(out / 'projections.csv')))
+def states(): return {int(r['id']): (r['state'], r['reason']) for r in csv.DictReader(open(ROOT / '.fpl_out/player_states.csv'))}
+def owned_check(ids, st, names, confirmed=()):
+    """Accounts for every owned player. Raises if anyone's value is unknown; returns notes on known zeros."""
+    stop, note = [], []
+    for i in ids:
+        s, why = st.get(i, ('MISSING_DATA', 'not in the player list'))
+        if i in confirmed and s in ('INSUFFICIENT', 'ZERO'): note.append(f'{names[i]}: counted as zero, confirmed by you')
+        elif s in ('MISSING_DATA', 'INSUFFICIENT'): stop.append(f'{names[i]} [{s}: {why}]')
+        elif s != 'PROJECTED': note.append(f'{names[i]}: {s}, {why}')
+    if stop: raise RuntimeError('NO RECOMMENDATION for transfers, line-up, bench or captain. Unknown value for: ' + '; '.join(stop) + '. Fix the data, or confirm he will not play with zero=ID.')
+    return note
+
 def archive():
     boot = load('bootstrap-static.json'); ev, nxt, _ = timeline(boot)
-    if nxt and dt.timedelta(0) < when(ev[nxt]['deadline_time']) - NOW < dt.timedelta(hours=36) and projections():
-        save_new(f'predictions/gw{nxt:02}/{STAMP}.csv', (ROOT / '.fpl_out/projections.csv').read_text())
+    if nxt and dt.timedelta(0) < when(ev[nxt]['deadline_time']) - NOW < dt.timedelta(hours=36):
+        projections(); save_new(f'predictions/gw{nxt:02}/{STAMP}.csv', (ROOT / '.fpl_out/projections.csv').read_text())
     canon, rows, head = canonical(ev), [], ARCHIVE
     if canon: write_csv('predictions/archive.csv', head, canon)
     for g, h in sorted({(r[6], r[8]) for r in canon}):
         e = np.array([r[12] for r in canon if (r[6], r[8]) == (g, h) and r[12] != '']); v = next(r[2] for r in canon if (r[6], r[8]) == (g, h))
         if len(e): rows.append([g, h, v, len(e), *(round(float(x), 2) for x in (abs(e).mean(), (e ** 2).mean() ** .5, -e.mean()))])
-    write_csv('predictions/scores.csv', ['first_gw', 'horizon_gws', 'model_version', 'n', 'MAE', 'RMSE', 'bias'], rows); reconcile(canon)
+    write_csv('predictions/scores.csv', ['first_gw', 'horizon_gws', 'model_version', 'n', 'MAE', 'RMSE', 'bias'], rows); reconcile(canon, PENDING.get('predictions/archive.csv', ''))
 ARCHIVE = ['player_id', 'player', 'model_version', 'source', 'data_retrieved_utc', 'predicted_utc', 'first_gw', 'last_gw', 'horizon_gws', 'projected_points', 'expected_minutes', 'actual_points', 'error', 'state']
 def canonical(ev):
     """One table, rebuilt from the write-once files: the last prediction before each deadline."""
     out = []
-    for d in sorted((DATA / 'predictions').glob('gw*')):
-        g = int(d.name[2:]); files = [f for f in sorted(d.glob('*.csv')) if dt.datetime.strptime(f.stem, '%Y%m%dT%H%M%SZ').replace(tzinfo=dt.timezone.utc) < when(ev[g]['deadline_time'])]
+    raw = {str(f.relative_to(DATA)): None for f in (DATA / 'predictions').glob('gw*/*.csv')} | {k: v for k, v in PENDING.items() if k.startswith('predictions/gw')}
+    for g in sorted({int(k.split('/')[1][2:]) for k in raw}):
+        files = [f for f in sorted(pathlib.Path(k) for k in raw if k.startswith(f'predictions/gw{g:02}/')) if dt.datetime.strptime(f.stem, '%Y%m%dT%H%M%SZ').replace(tzinfo=dt.timezone.utc) < when(ev[g]['deadline_time'])]
         if not files: continue
-        P = list(csv.DictReader(open(files[-1])))
+        last = str(files[-1]); P = list(csv.DictReader(io.StringIO(raw[last] if raw[last] is not None else (DATA / last).read_text())))
         for h, k in ((1, 'next1'), (4, 'next4')):
             if g + h - 1 > 38: continue
             ok = all(ev[q]['data_checked'] and (DATA / f'live/gw{q}.json').exists() for q in range(g, g + h)); L = [{e['id']: e['stats']['total_points'] for e in load(f'live/gw{q}.json')['elements']} for q in range(g, g + h)] if ok else []
@@ -139,9 +161,9 @@ def canonical(ev):
                 i = int(p['id']); act = sum(x[i] for x in L if i in x) if ok and any(i in x for x in L) else ''; pr = float(p[k])
                 out.append([i, p['player'], p.get('model_version') or '1.1-1.2', 'fpl_model.py', p['data_utc'], p['made_utc'], g, g + h - 1, h, pr, p.get('exp_mins', '') if h == 1 else '', act, round(act - pr, 2) if act != '' else '', 'OBSERVED result' if act != '' else 'ESTIMATED'])
     return out
-def reconcile(canon):
+def reconcile(canon, text):
     """Fails if the archive on disk and the raw prediction files disagree."""
-    disk = list(csv.reader(open(DATA / 'predictions/archive.csv')))[1:] if canon else []
+    disk = list(csv.reader(io.StringIO(text)))[1:] if canon else []
     if [[str(x) for x in r] for r in canon] != disk: raise RuntimeError('archive.csv does not match the raw predictions')
     keys = [(r[0], r[2], r[6], r[8]) for r in canon]
     if len(keys) != len(set(keys)): raise RuntimeError('duplicate rows in archive.csv')
@@ -164,6 +186,10 @@ def sources():
         except Exception as e: state, ok = f"UNAVAILABLE {getattr(e, 'code', type(e).__name__)}", old.get(name, 'never')
         rows.append([name, url, what, how, ok, often, cover, trust, limits, fallback, state])
     write_csv('sources.csv', ['source', 'url', 'data', 'access', 'last_success_utc', 'refresh', 'history', 'reliability', 'limits', 'fallback', 'state_now'], rows)
+def source_line():
+    p = DATA / 'sources.csv'
+    if not p.exists(): return 'not checked yet'
+    bad = [r['source'] for r in csv.DictReader(open(p)) if not r['state_now'].startswith('OBSERVED')]; return 'all reachable at the last run' if not bad else 'UNAVAILABLE at the last run: ' + ', '.join(bad)
 def privacy():
     for f in (DATA / 'reports').glob('*.md') if (DATA / 'reports').exists() else []: f.unlink(); print('removed public report', f.name)   # still in git history
 
@@ -185,6 +211,7 @@ def tests():
     boot = load('bootstrap-static.json'); ev, _, _ = timeline(boot)
     if (DATA / 'predictions/archive.csv').exists():
         disk = list(csv.reader(open(DATA / 'predictions/archive.csv')))[1:]; raw = {(str(r[0]), str(r[6]), str(r[8])): str(r[9]) for r in canonical(ev)}
+        T['forecast horizons are consistent'] = all(int(r[7]) - int(r[6]) + 1 == int(r[8]) for r in disk)
         T['archive matches raw predictions'] = all(raw.get((r[0], r[6], r[8]), r[9]) == r[9] for r in disk if when(ev[int(r[6])]['deadline_time']) < NOW)
     bad = [k for k, v in T.items() if not v]; print(f'self-checks: {len(T) - len(bad)} of {len(T)} passed', bad or '')
     if bad: raise RuntimeError('self-checks failed: ' + ', '.join(bad))
@@ -196,7 +223,7 @@ def squad_options(P):
     sell = {p['element_id']: round(p['selling'] * 10) for p in me['squad']}; bank = round(me['bank'] * 10); ft = me['free_transfers']; notes = []
     behind = nxt - st['ft_for_gw']                                                   # 1 between a deadline and the next squad refresh
     if behind: notes.append(f"Squad data is from GW{st['as_of_gw']}; later moves and free transfers are estimated.")
-    mv = [dict(zip(('out', 'in', 'sold_for', 'bought_for'), (int(a), int(b), float(c), float(d)))) for a, b, c, d in (x.split(':') for x in sys.argv[2:])]   # made, not yet public
+    mv = [dict(zip(('out', 'in', 'sold_for', 'bought_for'), (int(a), int(b), float(c), float(d)))) for a, b, c, d in (x.split(':') for x in sys.argv[2:] if ':' in x)]   # made, not yet public
     for m in mv:
         if m['out'] in sell:
             bank += round((m['sold_for'] - m['bought_for']) * 10); del sell[m['out']]; rise = E[m['in']]['now_cost'] - round(m['bought_for'] * 10)
@@ -241,10 +268,7 @@ def squad_options(P):
             S = swap(S0, a, b)
             if legal(S): res.append((f'{nm(a)} and {nm(b)}', tot(S) - t0, 2, bank - cost(a) - cost(b)))
     res.sort(key=lambda r: -(r[1] - BAR * r[2])); k0 = [(V.get(i, zero)[0], i) for i in S0]
-    lost = [E[i]['web_name'] for i in S0 if i not in V and E[i]['minutes'] >= 270 and E[i]['status'] != 'u']
-    if lost: raise RuntimeError('NO RECOMMENDATION: projection MISSING for regular player(s) you own: ' + ', '.join(lost))
-    gone = [E[i]['web_name'] for i in S0 if i not in V]
-    if gone: notes.append('No projection (too few recent minutes), counted as not playing: ' + ', '.join(gone) + '.')
+    notes += owned_check(S0, states(), {i: E[i]['web_name'] for i in S0}, {int(x[5:]) for x in sys.argv[2:] if x.startswith('zero=')})
     def xi():
         by = {c: sorted([x for x in k0 if E[x[1]]['element_type'] == c], reverse=True) for c in POS}; o = []
         for d in (3, 4, 5):
@@ -291,17 +315,16 @@ def rivals(o):
 
 # ---- report ----------------------------------------------------------------
 def decide():
-    P = projections()
-    if not P: print('NO RECOMMENDATION: a critical data check failed. See validation_log.csv.'); return
-    o = squad_options(P); E, V, st = o['E'], o['V'], o['state']; t, b = o['xi']; caps = sorted(t, reverse=True); R = {int(p['id']): p for p in P}; nm = lambda i: E[i]['web_name']; opt = o['options']; best = opt[0]
+    tests(); P = projections()
+    o = squad_options(P); STATE = states(); E, V, st = o['E'], o['V'], o['state']; t, b = o['xi']; caps = sorted(t, reverse=True); R = {int(p['id']): p for p in P}; nm = lambda i: E[i]['web_name']; opt = o['options']; best = opt[0]
     plan = [x for x in opt if x[2]]; alt = next((x for x in plan if x is not best), None); hal = next((x for x in t if nm(x[1]) == 'Haaland'), None); cap = caps[0] if not hal or caps[0][0] - hal[0] >= 1 else hal; vice = next(x for x in caps if x != cap)
     threat, edge, c, n, d = rivals(o); log = list(csv.DictReader(open(ROOT / '.fpl_out/validation_log.csv'))); age = (NOW - when((DATA / 'last-updated.txt').read_text().strip())).total_seconds() / 3600
     risky = [f"{nm(i)} ({E[i]['news'] or E[i]['status']})" for i in o['sell'] if E[i]['status'] != 'a' or E[i]['news']] + [f"{nm(i)} on {E[i]['yellow_cards']} yellows, about {o['risk'][i]:.0%} to be banned next" for i in o['sell'] if i in o['risk']] + [f"{nm(x[1])} expected {R[x[1]]['exp_mins']} minutes" for x in t if float(R[x[1]]['exp_mins']) < 60]
     lines = [f"# GW{o['gw']} decision report", f"Deadline {o['deadline']}. Made {NOW:%d %b %H:%M} UTC. Model only: add team news before acting.", '', '## Facts',
-        f"- League: {o['me']['rank']} of {len(st['entries'])}, {st['entries'][0]['total'] - o['me']['total']} behind the leader (after GW{st['as_of_gw']})", f"- Data: {age:.1f} hours old, {sum(x['severity'] == 'MEDIUM' for x in log)} warnings", f"- Bank {o['bank'] / 10:.1f}m, free transfers {o['ft']}", *(f'- {x}' for x in o['notes']), '', '## Estimates',
-        '- Starting: ' + ', '.join(f"{nm(i)} {v:.1f} ({R[i]['exp_mins']} min)" for v, i in t), '- Bench: ' + ', '.join(f'{nm(i)} {v:.1f}' if i in R else f'{nm(i)} (no projection)' for v, i in b),
+        f"- League: {o['me']['rank']} of {len(st['entries'])}, {st['entries'][0]['total'] - o['me']['total']} behind the leader (after GW{st['as_of_gw']})", f"- Data: {age:.1f} hours old, {sum(x['severity'] == 'MEDIUM' for x in log)} warnings", f"- Bank {o['bank'] / 10:.1f}m, free transfers {o['ft']}", '- Sources: ' + source_line(), *(f'- {x}' for x in o['notes']), '', '## Estimates',
+        '- Starting: ' + ', '.join(f"{nm(i)} {v:.1f} ({R[i]['exp_mins']} min)" for v, i in t), '- Bench: ' + ', '.join(f'{nm(i)} {v:.1f}' if i in R else f'{nm(i)} ({STATE[i][0]})' for v, i in b),
         f"- Captain {nm(cap[1])} {cap[0]:.1f}, vice {nm(vice[1])} {vice[0]:.1f}. Alternatives: " + ', '.join(f'{nm(i)} {v:.1f}' for v, i in caps[:4] if i != cap[1]), '- Best projected overall: ' + ', '.join(f"{p['player']} {float(p['next1']):.1f}" for p in sorted(P, key=lambda p: -float(p['next1']))[:6]), '- Risks: ' + ('; '.join(risky) or 'none flagged'), '',
-        '## Transfer', f'- Tested rule: {best[0]}' + (f' ({best[1]:+.1f} over 4 GWs, bank {best[3] / 10:.1f}m)' if best[2] else f' (nothing reaches {BAR} points per transfer)'), *([f'- Alternative: {alt[0]} ({alt[1]:+.1f}, bank {alt[3] / 10:.1f}m)'] if alt else []), f"- Saving leaves {min(5, o['ft'] + 1)} free transfers next week", '- Hits: none advised', '- Chip: none advised by default; chip timing is untested', '',
+        '## Transfer', f'- Rule (provisional): {best[0]}' + (f' ({best[1]:+.1f} over 4 GWs, bank {best[3] / 10:.1f}m)' if best[2] else f' (nothing reaches {BAR} points per transfer)'), *([f'- Alternative: {alt[0]} ({alt[1]:+.1f}, bank {alt[3] / 10:.1f}m)'] if alt else []), f"- Saving leaves {min(5, o['ft'] + 1)} free transfers next week", '- Hits: none advised', '- Chip: none advised by default; chip timing is untested', '',
         '## Rivals above you', '- They have, you lack: ' + ', '.join(f'{nm(i)} ({c[i]} of {n})' for i in threat), '- Your edges: ' + ', '.join(f'{nm(i)} ({c[i]} of {n})' for i in edge), f'- Replay of past weeks, you against the leader this week: typically {np.median(d):+.0f}, from {np.percentile(d, 10):+.0f} to {np.percentile(d, 90):+.0f} (experimental)', '', '## Top 200 (experimental, not used in the advice)']
     f = sorted((DATA / 'elite').glob('ownership_gw*.csv'))
     if f:
@@ -310,12 +333,29 @@ def decide():
     gap = (caps[0][0] - caps[1][0]); conf = 'low' if log or age > 12 else 'medium'
     lines += ['', f"## Confidence: {conf}", f"- One-week projections typically miss by about {np.mean([float(R[i]['typical_error1']) for _, i in t if i in R]):.0f} points per player. Captain margin {gap:.1f}."]; print('\n'.join(lines))
 
+def full_tests():
+    """The regression suite takes about a minute, so GitHub runs it when the code changes."""
+    if os.environ.get('GITHUB_EVENT_NAME') not in ('push', 'workflow_dispatch'): return
+    r = subprocess.run([sys.executable, str(ROOT / 'fpl_tests.py')], capture_output=True, text=True); print(r.stdout[-3000:])
+    if r.returncode: raise RuntimeError('regression tests failed')
+STAGES = [('test', tests, True), ('regression', full_tests, True), ('elite', elite, False), ('tables', elite_tables, False), ('archive', archive, True), ('sources', sources, False), ('privacy', privacy, True)]
+def run_all(stages=None):
+    """A stage publishes everything or nothing. A failed critical stage stops the run."""
+    done, failed, stop = [], [], False
+    for name, fn, critical in stages or STAGES:
+        PENDING.clear()
+        try: fn(); publish(); done.append(name)
+        except Exception as e:
+            PENDING.clear(); failed.append(f'{name}: {type(e).__name__}: {e}'); print('FAILED', failed[-1])
+            if critical: stop = True; break
+    state = 'FAILED' if stop else 'PARTIAL' if failed else 'SUCCESS'; upd = DATA / 'last-updated.txt'
+    info = {'state': state, 'finished_utc': NOW.isoformat(timespec='seconds'), 'data_time': upd.read_text().strip() if upd.exists() else 'MISSING', 'code_commit': os.environ.get('GITHUB_SHA', 'local')[:8], 'completed': done, 'failed': failed, 'sources': source_line()}
+    (DATA / 'run_status.json').write_text(json.dumps(info, indent=1)); print(json.dumps(info))
+    if os.environ.get('GITHUB_STEP_SUMMARY'):
+        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f: f.write(f"## {state}\n\n- Data: {info['data_time']}\n- Done: {', '.join(done) or 'nothing'}\n- Failed: {'; '.join(failed) or 'nothing'}\n- Sources: {info['sources']}\n")
+    return state
 if __name__ == '__main__':
-    step = sys.argv[1] if len(sys.argv) > 1 else 'all'; failed = []
-    for name, fn in (('test', tests), ('elite', elite), ('tables', elite_tables), ('archive', archive), ('sources', sources), ('privacy', privacy), ('decide', decide)):
-        if step == name or (step == 'all' and name != 'decide') or (step == 'elite' and name == 'tables'):
-            try: fn()
-            except Exception as e:
-                failed.append(name); print(f'FAILED {name}: {type(e).__name__}: {e}')
-                if name == 'test': break
-    sys.exit(1 if failed else 0)
+    step = sys.argv[1] if len(sys.argv) > 1 else 'all'; one = {n: f for n, f, _ in STAGES} | {'decide': decide}
+    if step == 'all': sys.exit(0 if run_all() == 'SUCCESS' else 1)
+    try: one[step](); publish()
+    except Exception as e: print(f'FAILED {step}: {type(e).__name__}: {e}'); sys.exit(1)

@@ -1,20 +1,10 @@
 #!/usr/bin/env python3
-"""FPL validation and projection, v1.3 (2027-01-01).
+"""FPL validation and projection, v1.4 (2027-01-01).
 
-v1.3: adds returning-player and crowd signals (ownership, net transfers). In six
-past seasons this cut the error in all six. Explicit status rules; missing values
-are logged and never read as zero; calibration and typical error are reported.
-Rejected after testing: separate start/substitute minutes model (no gain).
-
-v1.2: availability is set per gameweek from FPL's own return dates; past
-predictions use the fixture list archived at the time; a player with no fixture
-scores zero. Injured players with no return date are no longer written off for
-all four gameweeks.
-
-v1.1: learned minutes model; players with 30+ minutes in the last five
-gameweeks are included (was 180), so returning players get a projection.
-Tested on the same v1.0 cases: RMSE 2.961 -> 2.943 (1 GW), 6.860 -> 6.820 (4 GWs).
-Rejected after testing: separate position models, suspension flag, bps/defcon.
+v1.4, closing audit: past team ratings use only matches finished in the fixture list
+archived before each deadline; the ownership and net-transfer signal is removed (no
+gain on data with proven pre-deadline timestamps); every player gets an explicit state.
+Earlier versions: v1.3 upload 85532bcc, v1.2 ecdeaf20, v1.1 e7e0b073, v1.0 fpl_validate.py.
 
 Usage: python3 fpl_model.py <full git clone of the fpl-mirror fork> [out_dir]
 Needs numpy and the repo's git history: each past gameweek is predicted from
@@ -33,7 +23,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 NOW = dt.datetime.now(dt.timezone.utc)
 RIDGE, SHRINK_MIN, FIRST_GW, MIN_RECENT = 50.0, 900, 7, 30   # fixed in advance, not tuned
 POS = {1: 'GK', 2: 'DEF', 3: 'MID', 4: 'FWD'}
-VERSION = '1.3'
+VERSION = '1.4'
 class Missing(Exception): pass
 def num(x, field='value'):
     if x in (None, ''): raise Missing(field)
@@ -45,9 +35,10 @@ git = lambda *a: subprocess.run(['git', '-C', str(REPO), *a], capture_output=Tru
 boot, fixtures = load('bootstrap-static.json'), load('fixtures.json')
 events = {e['id']: e for e in boot['events']}
 done = [g for g in events if events[g]['finished'] and events[g]['data_checked']]
-nxt = next(g for g in events if events[g]['is_next'])
+nxt = next((g for g in events if events[g]['is_next']), None)
+if nxt is None: sys.exit('no gameweek left to predict: the season is over')
 live = {g: {e['id']: e['stats'] for e in load(f'live/gw{g}.json')['elements']} for g in done}
-snap, snap_time, fix_then, managers = {}, {}, {}, {}
+snap, snap_time, fix_then = {}, {}, {}
 for g in done:
     ref = git('log', '-1', '--before=' + events[g]['deadline_time'], '--format=%H %cI', '--', 'data/bootstrap-static.json').split()
     if ref:
@@ -55,8 +46,8 @@ for g in done:
         if fr: fix_then[g] = json.loads(git('show', fr + ':data/fixtures.json'))
         b = json.loads(git('show', ref[0] + ':data/bootstrap-static.json'))
         if [e['id'] for e in b['events'] if e['is_next']] == [g]:
-            snap[g], snap_time[g], managers[g] = {e['id']: e for e in b['elements']}, ref[1], b['total_players']
-snap[nxt] = {e['id']: e for e in boot['elements']}; managers[nxt] = boot['total_players']
+            snap[g], snap_time[g] = {e['id']: e for e in b['elements']}, ref[1]
+snap[nxt] = {e['id']: e for e in boot['elements']}
 
 # 2 validate ----------------------------------------------------------------
 log = []
@@ -127,16 +118,17 @@ def schedule(fx):
         if f['event']:
             d[f['event'], f['team_h']].append((f['team_a'], 1.1)); d[f['event'], f['team_a']].append((f['team_h'], .9))
     return d
-games = schedule(fixtures)                       # played matches: results are final
-planned = {g: schedule(f) for g, f in fix_then.items()}; planned[nxt] = games
+fix_then[nxt] = fixtures
+planned = {g: schedule(f) for g, f in fix_then.items()}                                  # what was scheduled, as known then
+played_then = {g: schedule([x for x in f if x['finished']]) for g, f in fix_then.items()}   # what had been played, as known then
 for g in done:
-    if g in snap and g not in planned: planned[g] = games; check(False, 'MEDIUM', f'GW{g} archived fixtures', 'present', 'missing', 'git history', 'current list used instead')
+    if g in snap and g not in planned: del snap[g]; check(False, 'MEDIUM', f'GW{g} archived fixtures', 'present', 'MISSING', 'git history', 'gameweek left out of the backtest')
 xgf = defaultdict(float)
 for g in done:
     for i, s in live[g].items():
         if g in snap and i in snap[g]: xgf[g, snap[g][i]['team']] += num(s['expected_goals'])
 def ratings(g):
-    past = [q for q in done if q < g]; mu = np.mean([xgf[q, t] for q in past for t in range(1, 21)]); A, D = {}, {}
+    past = [q for q in done if q < g]; games = played_then[g]; mu = np.mean([xgf[q, t] for q in past for t in range(1, 21)]); A, D = {}, {}
     for t in range(1, 21):
         a = [xgf[q, t] for q in past for _ in games[q, t]]; d = [xgf[q, o] for q in past for o, _ in games[q, t]]
         A[t] = (sum(a) + 6 * mu) / (len(a) + 6) / mu; D[t] = (sum(d) + 6 * mu) / (len(d) + 6) / mu
@@ -152,10 +144,8 @@ def build(g, h):
                 season=sum(p) / len(p) * h, form5=sum(p[-5:]) / 5 * h, ep=num(e['ep_next']) * h, xgi=sum(num(s.get('expected_goal_involvements'), 'xG involvement') for s in st if s)   # {} = not registered yet
                  / sum(m) * 90,
                 fix=sum(((D[o] if e['element_type'] >= 3 else 2 - A[o]) * k) for q in range(g, g + h) for o, k in plan[q, e['team']]) / h))
-            own = num(e['selected_by_percent'], 'ownership') / 100; net = (num(e['transfers_in_event'], 'transfers in') - num(e['transfers_out_event'], 'transfers out')) / max(own * managers[g], 1e4)
             played = [(s['minutes'], s['starts']) for s in st if s.get('minutes', 0) > 0]; zero = next((k for k, v in enumerate(reversed(m[-6:])) if v > 0), 6)
             R[-1]['ret'] = [sum(s > 0 for _, s in played) / len(played), sum(v for v, _ in played) / len(played) / 90, zero / 5, float(m[-1] > 0 and sum(v == 0 for v in m[-6:-1]) >= 3), sum(s > 0 for _, s in played[-8:]) / len(played[-8:])]
-            R[-1]['crowd'] = [float(np.log(own + 1e-4)), min(2, max(-1, net))]
         except Missing as x:
             if R and R[-1]['i'] == i: R.pop()
             check(False, 'MEDIUM', f"GW{g} {e['web_name']} {x}", 'present', 'MISSING', 'snapshot', 'player excluded, not set to zero')
@@ -166,7 +156,7 @@ def build(g, h):
             r['shrunk'] = r['rate'] * r['m3'] * h * r['av']      # kept as a baseline
     for r in R:
         r['h'] = h
-        r['xm'] = [1, *(v / 90 for v in r['m5']), r['sm'] / len(past) / 90, sum(r['s5']) / 5, r['s5'][-1], r['av'], r['av'] * r['m5'][-1] / 90, r['cost'], r['pos'] == 1, r['pos'] == 2, r['pos'] == 4, *r['ret'], *r['crowd']]
+        r['xm'] = [1, *(v / 90 for v in r['m5']), r['sm'] / len(past) / 90, sum(r['s5']) / 5, r['s5'][-1], r['av'], r['av'] * r['m5'][-1] / 90, r['cost'], r['pos'] == 1, r['pos'] == 2, r['pos'] == 4, *r['ret']]
         if g + h - 1 <= done[-1]:
             r['y'] = sum(live[q].get(r['i'], {}).get('total_points', 0) for q in range(g, g + h))
             r['ym'] = sum(live[q].get(r['i'], {}).get('minutes', 0) for q in range(g, g + h)) / h
@@ -180,7 +170,7 @@ def ridge(R, xk, yk):
     return lambda r: float((np.array(r[xk], float) - mu) / sd @ w)
 def features(r, mins):
     em = min(90, max(0, mins(r))) * (r['av'] > 0); h = r['h']; s = r['rate'] * em * h; r['em'] = em
-    r['x'] = [1, s, r['season'], r['ep'], r['xgi'] * em / 90 * h, r['cost'], (r['fix'] - 1) * s, em / 90, r['av'], r['pos'] == 1, r['pos'] == 2, r['pos'] == 4, *r['crowd']]
+    r['x'] = [1, s, r['season'], r['ep'], r['xgi'] * em / 90 * h, r['cost'], (r['fix'] - 1) * s, em / 90, r['av'], r['pos'] == 1, r['pos'] == 2, r['pos'] == 4]
 def fit(R):
     mins = ridge(R, 'xm', 'ym')
     for r in R: features(r, mins)
@@ -189,14 +179,14 @@ def fit(R):
         features(r, mins); return pts(r) if r['av'] > 0 and sum(r['nf']) else 0.0      # out, or no match
     return predict
 
-proj, bt, cal, spread = defaultdict(dict), [], [], {}
+proj, bt, cal, spread, past_pred = defaultdict(dict), [], [], {}, []
 for h in (1, 4):
     W = {g: build(g, h) for g in done if g >= FIRST_GW and g in snap and g + h - 1 <= done[-1]}; test = []
     for g in W:
         tr = [q for q in W if q + h <= g]
         if len(tr) < 2: continue
         m = fit([r for q in tr for r in W[q]])
-        for r in W[g]: v = m(r); test.append({**r, 'model': v})
+        for r in W[g]: v = m(r); test.append({**r, 'model': v}); past_pred.append([g, h, r['i'], f'{v:.6f}'])
     # 5 backtest
     cal += [[h, f'{a}-{b}', len(z), round(np.mean([r['model'] for r in z]), 2), round(np.mean([r['y'] for r in z]), 2), round(np.std([r['y'] - r['model'] for r in z]), 2)]
             for a, b in zip((-9, 1, 2, 3, 4, 5, 6), (1, 2, 3, 4, 5, 6, 99)) for z in [[r for r in test if a * h ** .9 <= r['model'] < b * h ** .9]] if len(z) >= 20]
@@ -209,8 +199,19 @@ for h in (1, 4):
     m = fit([r for g in W for r in W[g]])
     for r in build(nxt, h): p = m(r); proj[r['i']].update(r, **{f'p{h}': p, f'em{h}': r['em']})
 # 6 report
-covered = set(proj); unknown = [e['web_name'] for i, e in snap[nxt].items() if i not in covered and e['status'] == 'a' and e['minutes'] >= 270]
-write('no_projection.csv', ['player'], [[x] for x in unknown])          # unavailable, which is not the same as zero
+def state(i, e):
+    """Every player gets exactly one state. Absence of a projection is never a zero."""
+    st = [live[q].get(i) for q in done]; recent = [x['minutes'] for x in st[-5:] if x]; have = [x for x in st if x]
+    out4 = not any(availability(e, nxt, 4)); out1 = availability(e, nxt, 1)[0] == 0; nf = [len(planned[nxt][q, e['team']]) for q in range(nxt, nxt + 4)]
+    if out4: return 'UNAVAILABLE', 'confirmed out for four gameweeks: ' + (e['news'] or e['status'])
+    if out1: return ('UNAVAILABLE_NOW', 'out this gameweek, may return: ' + (e['news'] or e['status'])) if i in proj else ('INSUFFICIENT', 'out now and could return, too few recent minutes to project')
+    if i in proj: return ('NO_MATCH', 'no fixture this gameweek') if nf[0] == 0 else ('PROJECTED', '')
+    if not have or len(recent) < min(5, len(done)): return 'MISSING_DATA', 'match records are missing'
+    if e['minutes'] == 0 and all(x['minutes'] == 0 for x in have): return 'ZERO', 'fit, but has not played this season'
+    if any(f"{e['web_name']} " in str(r[1]) and r[1].startswith(f'GW{nxt} ') for r in log): return 'MISSING_DATA', 'a required value is missing'
+    return 'INSUFFICIENT', f"only {sum(recent)} minutes in the last five gameweeks"
+write('player_states.csv', ['id', 'player', 'state', 'reason'], [[i, e['web_name'], *state(i, e)] for i, e in snap[nxt].items()])
+write('backtest_predictions.csv', ['predicted_for_gw', 'horizon', 'id', 'prediction'], past_pred)
 write('calibration.csv', ['horizon', 'projected_band_1gw_units', 'n', 'mean_projected', 'mean_actual', 'typical_error'], cal)
 write('validation_log.csv', LOGHEAD, log)
 write('backtest.csv', ['horizon_gws', 'group', 'method', 'n', 'MAE', 'RMSE', 'bias', 'corr'], bt)
