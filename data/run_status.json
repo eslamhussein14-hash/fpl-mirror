@@ -1,0 +1,17 @@
+{
+ "state": "SUCCESS",
+ "finished_utc": "2027-01-01T17:38:09+00:00",
+ "data_time": "2027-01-01T16:31:15Z",
+ "code_commit": "5968db4e",
+ "completed": [
+  "test",
+  "regression",
+  "elite",
+  "tables",
+  "archive",
+  "sources",
+  "privacy"
+ ],
+ "failed": [],
+ "sources": "all reachable at the last run"
+}
