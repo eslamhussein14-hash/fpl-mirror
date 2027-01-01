@@ -1,6 +1,6 @@
 {
-  "generated_at": "2027-01-01T19:28:48Z",
-  "total_players": 11524151,
+  "generated_at": "2027-01-01T21:57:05Z",
+  "total_players": 11525416,
   "current_event": 19,
   "next_event": 20,
   "next_deadline_utc": "2027-01-05T18:00:00Z",
@@ -286,9 +286,9 @@
       "data_checked": false,
       "average_entry_score": 0,
       "highest_score": null,
-      "transfers_made": 0,
-      "most_captained": null,
-      "most_selected": null
+      "transfers_made": 12088900,
+      "most_captained": 411,
+      "most_selected": 411
     },
     {
       "id": 20,
