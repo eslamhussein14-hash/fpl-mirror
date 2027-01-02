@@ -66490,7 +66490,7 @@
     "code": 2645380,
     "event": 19,
     "finished": false,
-    "finished_provisional": false,
+    "finished_provisional": true,
     "id": 186,
     "kickoff_time": "2027-01-01T20:00:00Z",
     "minutes": 90,
@@ -66624,7 +66624,7 @@
           },
           {
             "element": 239,
-            "value": 15
+            "value": 14
           },
           {
             "element": 244,
