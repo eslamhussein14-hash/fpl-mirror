@@ -1,33 +1,33 @@
 {
-  "run_at": "2027-01-02T07:57:15Z",
+  "run_at": "2027-01-02T10:19:35Z",
   "failed_this_run": 0,
   "files": {
     "data/bootstrap-static.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/fixtures.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/event-status.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/entry.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/entry-history.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/picks-latest.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/league-standings.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw1-entry10324.json": {
@@ -1363,7 +1363,7 @@
       "last_result": "ok"
     },
     "data/live/gw18.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw18-entry10324.json": {
@@ -1419,11 +1419,11 @@
       "last_result": "ok"
     },
     "data/transfers/entry1019632.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/history-entry1019632.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw18-entry1354181.json": {
@@ -1431,11 +1431,11 @@
       "last_result": "ok"
     },
     "data/transfers/entry1354181.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/history-entry1354181.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw18-entry1357651.json": {
@@ -1443,11 +1443,11 @@
       "last_result": "ok"
     },
     "data/transfers/entry1357651.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/history-entry1357651.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw18-entry1657747.json": {
@@ -1455,11 +1455,11 @@
       "last_result": "ok"
     },
     "data/transfers/entry1657747.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/history-entry1657747.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw18-entry1917644.json": {
@@ -1467,11 +1467,11 @@
       "last_result": "ok"
     },
     "data/transfers/entry1917644.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/history-entry1917644.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw18-entry3386673.json": {
@@ -1479,11 +1479,11 @@
       "last_result": "ok"
     },
     "data/transfers/entry3386673.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/history-entry3386673.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw18-entry4413318.json": {
@@ -1491,11 +1491,11 @@
       "last_result": "ok"
     },
     "data/transfers/entry4413318.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/history-entry4413318.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw18-entry4504088.json": {
@@ -1503,11 +1503,11 @@
       "last_result": "ok"
     },
     "data/transfers/entry4504088.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/history-entry4504088.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw18-entry4560438.json": {
@@ -1515,11 +1515,11 @@
       "last_result": "ok"
     },
     "data/transfers/entry4560438.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/history-entry4560438.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw18-entry4565819.json": {
@@ -1527,11 +1527,11 @@
       "last_result": "ok"
     },
     "data/transfers/entry4565819.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/history-entry4565819.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw18-entry4797516.json": {
@@ -1539,11 +1539,11 @@
       "last_result": "ok"
     },
     "data/transfers/entry4797516.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/history-entry4797516.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw18-entry4821612.json": {
@@ -1551,11 +1551,11 @@
       "last_result": "ok"
     },
     "data/transfers/entry4821612.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/history-entry4821612.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw18-entry7427190.json": {
@@ -1563,11 +1563,11 @@
       "last_result": "ok"
     },
     "data/transfers/entry7427190.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/history-entry7427190.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw18-entry9943574.json": {
@@ -1575,71 +1575,71 @@
       "last_result": "ok"
     },
     "data/transfers/entry9943574.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/history-entry9943574.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/live/gw19.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw19-entry1019632.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw19-entry1354181.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw19-entry1357651.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw19-entry1657747.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw19-entry1917644.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw19-entry3386673.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw19-entry4413318.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw19-entry4504088.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw19-entry4560438.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw19-entry4565819.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw19-entry4797516.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw19-entry4821612.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw19-entry7427190.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     },
     "data/rivals/gw19-entry9943574.json": {
-      "last_success": "2027-01-02T07:57:15Z",
+      "last_success": "2027-01-02T10:19:35Z",
       "last_result": "ok"
     }
   }
