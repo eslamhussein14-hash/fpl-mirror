@@ -52,7 +52,7 @@
             "phase": 7,
             "rank": 100893,
             "rank_count": 864729,
-            "rank_sort": 113499,
+            "rank_sort": 113500,
             "total": 14
           },
           {
@@ -109,9 +109,9 @@
             "last_rank": 0,
             "league_id": 276,
             "phase": 7,
-            "rank": 1227317,
+            "rank": 1227315,
             "rank_count": 8881237,
-            "rank_sort": 1370297,
+            "rank_sort": 1370296,
             "total": 14
           },
           {
@@ -168,9 +168,9 @@
             "last_rank": 0,
             "league_id": 314,
             "phase": 7,
-            "rank": 1415596,
+            "rank": 1415594,
             "rank_count": 11464620,
-            "rank_sort": 1558576,
+            "rank_sort": 1558575,
             "total": 14
           },
           {
@@ -179,9 +179,9 @@
             "last_rank": 410377,
             "league_id": 314,
             "phase": 12,
-            "rank": 296502,
+            "rank": 296503,
             "rank_count": 11464620,
-            "rank_sort": 300138,
+            "rank_sort": 300139,
             "total": 257
           },
           {
@@ -415,7 +415,7 @@
             "last_rank": 0,
             "league_id": 2260821,
             "phase": 7,
-            "rank": 258337,
+            "rank": 258336,
             "rank_count": 2311659,
             "rank_sort": 287762,
             "total": 14
@@ -426,9 +426,9 @@
             "last_rank": 97658,
             "league_id": 2260821,
             "phase": 12,
-            "rank": 67484,
+            "rank": 67485,
             "rank_count": 2311659,
-            "rank_sort": 68319,
+            "rank_sort": 68320,
             "total": 257
           }
         ],
@@ -474,9 +474,9 @@
             "last_rank": 0,
             "league_id": 2430021,
             "phase": 7,
-            "rank": 1415596,
+            "rank": 1415594,
             "rank_count": 11464620,
-            "rank_sort": 1558576,
+            "rank_sort": 1558575,
             "total": 14
           },
           {
@@ -485,9 +485,9 @@
             "last_rank": 410377,
             "league_id": 2430021,
             "phase": 12,
-            "rank": 296502,
+            "rank": 296503,
             "rank_count": 11464620,
-            "rank_sort": 300138,
+            "rank_sort": 300139,
             "total": 257
           }
         ],
@@ -647,7 +647,7 @@
   "player_region_name": "Egypt",
   "started_event": 1,
   "summary_event_points": 14,
-  "summary_event_rank": 1415596,
+  "summary_event_rank": 1415594,
   "summary_overall_points": 1153,
   "summary_overall_rank": 481130,
   "years_active": 4
